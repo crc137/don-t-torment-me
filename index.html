@@ -1,0 +1,92 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>LEAVE ME ALONE</title>
+  <meta property="og:type" content="website">
+  <meta property="og:title" content="LEAVE ME ALONE">
+  <meta property="og:description" content="Winter night, falling snow and music.">
+  <meta property="og:image" content="og-cover.jpg">
+  <meta property="og:image:width" content="1200">
+  <meta property="og:image:height" content="630">
+  <meta name="twitter:card" content="summary_large_image">
+  <meta name="twitter:image" content="og-cover.jpg">
+  <style>
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body {width: 100%;height: 100%;overflow: hidden;background: #000}
+    #bg-video {position: fixed;inset: 0;width: 100%;height: 100%;object-fit: cover;z-index: 0}
+    .overlay {position: fixed;inset: 0;background: rgba(0, 0, 0, .35);z-index: 1;pointer-events: none}
+    #music-toggle {position: fixed;right: 1.75rem;bottom: 1.75rem;z-index: 5;width: 3.5rem;height: 3.5rem;padding: 0;border: none;background: transparent url('music-toggle.on.min.png') center / contain no-repeat;cursor: pointer;opacity: .4;transition: opacity .4s ease, transform .4s ease;filter: drop-shadow(0 .25rem .75rem rgba(0, 0, 0, .45))}
+    #music-toggle:hover {opacity: 1;transform: scale(1.08) rotate(-3deg)}
+    #music-toggle.off {background-image: url('music-toggle.off.min.png');opacity: .28}
+    #music-toggle.off:hover {opacity: .8}
+  </style>
+</head>
+<body>
+  <video id="bg-video" src="bg.mp4" autoplay muted loop playsinline></video>
+  <div class="overlay"></div>
+  <audio id="bg-music"></audio>
+  <button id="music-toggle" class="off" title="Turn on/turn off the music" aria-label="Music"></button>
+  <script>
+    const video = document.getElementById('bg-video');
+    const music = document.getElementById('bg-music');
+    const toggleBtn = document.getElementById('music-toggle');
+    const playlist = ['1.mp3', '2.mp3', '3.mp3', '4.mp3'];
+    let trackIndex = 0;
+    
+    for (let i = playlist.length - 1; i > 0; i--) {
+      const j = Math.floor(Math.random() * (i + 1));
+      [playlist[i], playlist[j]] = [playlist[j], playlist[i]];
+    }
+    
+    async function playTrack(index) {
+      music.src = playlist[index];
+      try {
+        await music.play();
+        toggleBtn.classList.remove('off');
+        return true;
+      } catch {
+        toggleBtn.classList.add('off');
+        return false;
+      }
+    }
+    
+    playTrack(trackIndex);
+    
+    function goFullscreen() {
+      if (document.fullscreenElement || document.webkitFullscreenElement) return;
+      const el = document.documentElement;
+      if (el.requestFullscreen) {el.requestFullscreen().catch(() => {});} else if (el.webkitRequestFullscreen) {el.webkitRequestFullscreen();}
+    }
+
+    document.addEventListener('click', (e) => {
+      if (e.target.closest('#music-toggle')) return;
+      goFullscreen();
+      if (music.paused) playTrack(trackIndex);
+    });
+
+    music.addEventListener('ended', () => {
+      trackIndex = (trackIndex + 1) % playlist.length;
+      playTrack(trackIndex);
+    });
+
+    toggleBtn.addEventListener('click', () => {
+      if (music.paused) {playTrack(trackIndex);} else {
+        music.pause();
+        toggleBtn.classList.add('off');
+      }
+    });
+
+    video.addEventListener('ended', () => {
+      video.currentTime = 0;
+      video.play().catch(() => {});
+    });
+    
+    video.addEventListener('error', () => {
+      video.style.display = 'none';
+      document.body.style.background = 'radial-gradient(circle at 50% 40%, #223, #000)';
+    });
+  </script>
+</body>
+</html>
