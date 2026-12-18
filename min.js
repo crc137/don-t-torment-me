@@ -63,18 +63,7 @@
     let wishLocked = false;
 
     async function computeFingerprint() {
-      const parts = [navigator.userAgent, navigator.platform || '', navigator.language || '',(navigator.languages || []).join(','), navigator.hardwareConcurrency || 0,navigator.deviceMemory || 0, navigator.maxTouchPoints || 0,screen.width, screen.height, screen.availWidth, screen.availHeight,screen.colorDepth, devicePixelRatio,Intl.DateTimeFormat().resolvedOptions().timeZone,new Date().getTimezoneOffset(),new Date().getFullYear()];
-      try {
-        const canvas = document.createElement('canvas');
-        canvas.width = 240; canvas.height = 60;
-        const ctx = canvas.getContext('2d');
-        ctx.textBaseline = 'top';
-        ctx.font = "16px 'Arial'";
-        ctx.fillStyle = '#f60'; ctx.fillRect(100, 1, 62, 20);
-        ctx.fillStyle = '#069'; ctx.fillText('Santa, snow & 2026 ♥', 2, 15);
-        ctx.fillStyle = 'rgba(102, 204, 0, .7)'; ctx.fillText('Santa, snow & 2026 ♥', 4, 17);
-        parts.push(canvas.toDataURL());
-      } catch {}
+      const parts = [navigator.userAgent, navigator.platform || '', navigator.language || '', (navigator.languages || []).join(','), navigator.hardwareConcurrency || 0, navigator.deviceMemory || 0, navigator.maxTouchPoints || 0, screen.colorDepth, Intl.DateTimeFormat().resolvedOptions().timeZone, new Date().getFullYear()];
       try {
         const gl = document.createElement('canvas').getContext('webgl');
         const ext = gl.getExtension('WEBGL_debug_renderer_info');

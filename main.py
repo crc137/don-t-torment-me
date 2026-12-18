@@ -8,7 +8,7 @@ import sqlite3
 import threading
 import time
 import unicodedata
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from http.cookies import SimpleCookie
@@ -181,6 +181,23 @@ def contains_blocked_word(value):
     compact = normalize_for_check(value)
     return any(word and word in compact for word in NORMALIZED_BLOCKED)
 
+LINK_MASK = "[link]"
+TLDS = "com|net|org|info|biz|ru|ee|su|ua|kz|io|xyz|top|cc|tk|ml|ga|cf|gg|ly|pw|ws|cn|de|fi|lv|lt|bet|vip|casino|club|site|online|shop|click|link"
+LINK_RE = re.compile(rf"[\w-]{{2,}}(?:\s*(?:\.|\(\.\)|\[\.\])\s*|\s+(?:dot|точка)\s+)(?:{TLDS})\b", re.I)
+STRONG_RE = re.compile(r"https?:|www\.|\bt\s*\.\s*me\b|@\w|(?:\d[\s().-]*){9,}", re.I)
+SPAM_RE = re.compile(r"casino|казино|казик|xbet|вулкан|ставк|букмекер|betting|крипто|crypto|usdt|bitcoin|биткоин|forex|форекс|займ|промокод|promocode|бонус|bonus|порно|porn|секс|viagra|onlyfans|заработок|заработк|jackpot|джекпот", re.I)
+
+def mask_links(text):
+    return LINK_RE.sub(LINK_MASK, text)
+
+def looks_like_garbage(text):
+    letters = [c for c in text if c.isalpha()]
+    words = re.findall(r"[^\W\d_]+", text)
+    if len(letters) < 5 or len(letters) < .6 * len(re.sub(r"\s", "", text)): return True
+    if any(re.search("[\u0400-\u04ff]", w) and re.search("[a-z]", w, re.I) for w in words): return True
+    if any(len(w) > 25 or (len(w) >= 7 and not re.search("[aeiouyаеёиоуыэюяäöüõ]", w, re.I)) for w in words): return True
+    return any(n >= 4 for n in Counter(w.casefold() for w in words if len(w) > 2).values())
+
 def validate_letter(name, wish):
     if not isinstance(name, str) or not isinstance(wish, str):
         return "Please enter a valid name and message.", False
@@ -208,6 +225,13 @@ def validate_letter(name, wish):
     suspicious_patterns = [r"<\s*/?\s*[a-z][^>]*>",r"javascript\s*:",r"data\s*:\s*text/html",r"on\w+\s*=",r"document\s*\.\s*(cookie|write)",r"window\s*\.\s*location",r"<\s*script",r"\b(eval|exec)\s*\(",r"https?://|www\."]
     if any(re.search(pattern, wish, re.IGNORECASE) for pattern in suspicious_patterns):
         return "Links and code are not allowed in letters.", True
+
+    if STRONG_RE.search(wish) or STRONG_RE.search(name):
+        return "Links, contacts and code are not allowed in letters.", True
+    if SPAM_RE.search(wish) or SPAM_RE.search(normalize_for_check(wish)) or SPAM_RE.search(name):
+        return "This kind of message is not allowed here.", True
+    if looks_like_garbage(wish):
+        return "Please write a normal wish in a few words.", False
 
     if contains_blocked_word(wish):
         return "Please remove insults or offensive language from your letter.", True
@@ -314,7 +338,7 @@ class Handler(SimpleHTTPRequestHandler):
                 after_id = 0
             with db_connection() as con, con.cursor() as cur:
                 cur.execute("SELECT id, received_at, name, wish FROM wishes WHERE id > %s ORDER BY id LIMIT 20", (after_id,))
-                items = [{"id": row[0], "received_at": row[1], "name": row[2], "wish": row[3][:160]} for row in cur.fetchall()]
+                items = [{"id": row[0], "received_at": row[1], "name": mask_links(row[2]), "wish": mask_links(row[3])[:160]} for row in cur.fetchall()]
                 cur.execute("SELECT COALESCE(MAX(id), 0) FROM wishes")
                 last = cur.fetchone()[0]
             self.send_json(200, {"items": items, "last": last})
