@@ -11,7 +11,7 @@
 */
     
     const video = document.getElementById('bg-video');
-    const CDN = "https://cdn.coonlink.com/cloud/don-t-torment-me/"
+    const CDN = "{{cdn}}"
     const V = '?v=' + Date.now();
     const loader = document.getElementById('loader');
     const loadImg = f => new Promise(r => { const i = new Image(); i.src = CDN + f; i.decode ? i.decode().then(r, r) : (i.onload = i.onerror = r); });
@@ -290,7 +290,7 @@
 
     function goToSecondPage() {
       markWishSent();
-      location.href = 'https://www.youtube.com/watch?v=GYcBnGi67CQ';
+      location.href = '{{services.stream_url}}';
     }
 
     sentVideo.addEventListener('ended', finishSentVideo);

@@ -10,7 +10,7 @@
                                            ▐
 */
  
-    @font-face {font-family: 'Shift'; src: url('https://cdn.coonlink.com/cloud/don-t-torment-me/shift.woff2') format('woff2'), url('https://cdn.coonlink.com/cloud/don-t-torment-me/shift.ttf') format('truetype'); font-display: swap}
+    @font-face {font-family: 'Shift'; src: url('{{site.font_woff2}}') format('woff2'), url('{{site.font_ttf}}') format('truetype'); font-display: swap}
     * { margin: 0; padding: 0; box-sizing: border-box; }
     html, body {width: 100%;height: 100%;overflow: hidden;background: radial-gradient(ellipse at 50% 45%, #3A2116 0%, #24130C 45%, #100704 80%, #080302 100%);background-attachment: fixed}
     body::before {content: '';position: fixed;inset: 0;pointer-events: none;background: radial-gradient(circle at 50% 40%, rgba(180, 112, 62, .12), transparent 65%)}
@@ -42,7 +42,7 @@
     #sent-video {position: fixed;inset: 0;z-index: 2;width: 100vw;height: 100vh;height: 100dvh;object-fit: cover;opacity: 0;transition: opacity .65s ease}
     #sent-video.result-visible {opacity: 1}
     #sent-video[hidden] {display: none}
-    #letter-paper {position: fixed;left: 50%;top: 50%;translate: -50% -50%;z-index: 21;height: min(85vh, 52rem);aspect-ratio: 640 / 824;background: url('https://cdn.coonlink.com/cloud/don-t-torment-me/paper.min.webp') center / contain no-repeat;animation: paper-in .7s ease both}
+    #letter-paper {position: fixed;left: 50%;top: 50%;translate: -50% -50%;z-index: 21;height: min(85vh, 52rem);aspect-ratio: 640 / 824;background: url('{{site.paper}}') center / contain no-repeat;animation: paper-in .7s ease both}
     #letter-form.melting {opacity: 0;filter: blur(.35rem);transform: scale(.97);transition: opacity .7s ease, filter .7s ease, transform .7s ease}
     @keyframes paper-in {from {opacity: 0;transform: translateY(1rem) scale(.97)} to {opacity: 1;transform: none}}
     #letter-paper[hidden] {display: none}
@@ -63,7 +63,7 @@
     @media (max-width: 380px) {.postcard-half {height: clamp(10.625rem, 31svh, 15.625rem);}#letter-paper {width: 94vw;max-height: 82svh}#letter-form {inset: 13% 11% 12%}}
     @media (max-width: 900px) and (orientation: landscape) {#logo {top: max(.45rem, env(safe-area-inset-top));width: clamp(8rem, 23vw, 12rem)}.postcard-half {height: min(68svh, 20.625rem)}#envelope,#envelope-canvas {bottom: max(.5rem, env(safe-area-inset-bottom));width: 4rem}#letter-paper {height: 88svh;width: auto;max-width: 90vw}#paper-video {height: 88svh;width: auto;max-width: 90vw}#letter-form {inset: 12% 13% 11%;gap: .35rem}#letter-form textarea {min-height: 0;flex: 1 1 auto}}
     @media (hover: none) and (pointer: coarse) {#envelope {-webkit-tap-highlight-color: transparent;opacity: .95}}
-    #rotate-overlay{display:none;position:fixed;inset:0;z-index:99999;background:#000 url(https://cdn.coonlink.com/cloud/don-t-torment-me/rotate-smartphone.jpg) center/contain no-repeat}
+    #rotate-overlay{display:none;position:fixed;inset:0;z-index:99999;background:#000 url({{site.rotate}}) center/contain no-repeat}
     @media (max-width:1299px){#rotate-overlay{display:block}}
     #letter-stage #sent-video { position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; height: 100dvh !important; max-width: none !important; max-height: none !important; object-fit: cover !important; }
     #letter-stage #paper-video { mix-blend-mode: screen; }

@@ -16,39 +16,39 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>LEAVE ME ALONE</title>
-  <link rel="icon" href="https://cdn.coonlink.com/cloud/don-t-torment-me/favicon.ico" sizes="any">
+  <link rel="icon" href="{{site.favicon}}" sizes="any">
   <meta property="og:type" content="website">
   <meta property="og:title" content="LEAVE ME ALONE">
   <meta property="og:description" content="Winter night, falling snow and music.">
-  <meta property="og:image" content="https://cdn.coonlink.com/cloud/don-t-torment-me/og-cover.jpg">
+  <meta property="og:image" content="{{site.og_cover}}">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:image" content="https://cdn.coonlink.com/cloud/don-t-torment-me/og-cover.jpg">
+  <meta name="twitter:image" content="{{site.og_cover}}">
   <link rel="stylesheet" href="styles.css">
 </head>
 <body>
   <div id="rotate-overlay"></div>
   <div id="loader"></div>
-  <img id="logo" src="https://cdn.coonlink.com/cloud/don-t-torment-me/logo.min.webp" alt="Leave me alone">
-  <img id="bg-poster" src="https://cdn.coonlink.com/cloud/don-t-torment-me/bg.jpg" alt="">
-  <video id="bg-video" src="https://cdn.coonlink.com/cloud/don-t-torment-me/bg-gif.mp4" poster="https://cdn.coonlink.com/cloud/don-t-torment-me/bg.jpg" autoplay muted loop playsinline preload="auto"></video>
+  <img id="logo" src="{{site.logo}}" alt="Leave me alone">
+  <img id="bg-poster" src="{{site.bg_poster}}" alt="">
+  <video id="bg-video" src="{{site.bg_video}}" poster="{{site.bg_poster}}" autoplay muted loop playsinline preload="auto"></video>
   <div class="overlay"></div>
   <div id="postcard" aria-hidden="true">
-    <img class="postcard-half left" src="https://cdn.coonlink.com/cloud/don-t-torment-me/postcard_man_final.min.webp" alt="" draggable="false">
-    <img class="postcard-half right" src="https://cdn.coonlink.com/cloud/don-t-torment-me/postcard_elf_girl_final.min.webp" alt="" draggable="false">
+    <img class="postcard-half left" src="{{site.postcard_man}}" alt="" draggable="false">
+    <img class="postcard-half right" src="{{site.postcard_elf}}" alt="" draggable="false">
   </div>
   <button id="envelope" title="Write a letter to Santa Claus" aria-label="Write a letter to Santa Claus">
-    <img src="https://cdn.coonlink.com/cloud/don-t-torment-me/envelope.min.webp" alt="" draggable="false">
+    <img src="{{site.envelope}}" alt="" draggable="false">
   </button>
   <canvas id="envelope-canvas" hidden></canvas>
   <video id="envelope-video" playsinline preload="auto" muted>
-    <source src="https://cdn.coonlink.com/cloud/don-t-torment-me/envelope-open.mp4" type="video/mp4">
-    <source src="https://cdn.coonlink.com/cloud/don-t-torment-me/envelope-open.webm" type="video/webm">
+    <source src="{{site.envelope_open_mp4}}" type="video/mp4">
+    <source src="{{site.envelope_open_webm}}" type="video/webm">
   </video>
   <div id="letter-stage" hidden>
     <video id="paper-video" playsinline preload="auto" muted>
-      <source src="https://cdn.coonlink.com/cloud/don-t-torment-me/paper-opening.webm" type="video/webm">
+      <source src="{{site.paper_open}}" type="video/webm">
     </video>
     <video id="sent-video" playsinline preload="auto" muted hidden></video>
   </div>

@@ -26,9 +26,11 @@
     "music_list": "music_list.json",
     "font": "shift.ttf",
     "logo": "logo.s.png",
-    "frame": "frame.png"
+    "frame": "frame.png",
+    "donation_video": "letter-sent-to-santa-donation.webm"
   },
   "services": {
+    "site_url": "http://localhost:3000",
     "stream_url": "https://www.youtube.com/watch?v=GYcBnGi67CQ",
     "ip_info": "https://ipv4-check-perf.radar.cloudflare.com/",
     "weather": "https://api.open-meteo.com/v1/forecast",

@@ -1,0 +1,761 @@
+#!/usr/bin/env python3
+
+import argparse
+import json
+import os
+import queue
+import random
+import shutil
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+from collections import deque
+from datetime import datetime
+from urllib.parse import urlencode
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
+CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
+CACHE_DIR = os.path.join(BASE_DIR, ".stream-cache")
+SAMPLE_RATE = 48000
+CHANNELS = 2
+CHUNK = 65536
+WEATHER_CODES = {0: "Clear sky", 1: "Mainly clear", 2: "Partly cloudy", 3: "Overcast",45: "Fog", 48: "Rime fog",51: "Light drizzle", 53: "Drizzle", 55: "Heavy drizzle",56: "Freezing drizzle", 57: "Freezing drizzle",61: "Light rain", 63: "Rain", 65: "Heavy rain",66: "Freezing rain", 67: "Freezing rain",71: "Light snow", 73: "Snow", 75: "Heavy snow", 77: "Snow grains",80: "Rain showers", 81: "Rain showers", 82: "Heavy showers",85: "Snow showers", 86: "Snow showers",95: "Thunderstorm", 96: "Thunderstorm with hail", 99: "Thunderstorm with hail"}
+
+def log(message):
+    print(f"[{time.strftime('%H:%M:%S')}] {message}", flush=True)
+
+def load_config(path):
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+        return data if isinstance(data, dict) else {}
+    except FileNotFoundError:
+        return {}
+    except (OSError, ValueError) as exc:
+        log(f"config.json: {exc}")
+        return {}
+
+CONFIG = load_config(CONFIG_PATH)
+CDN = CONFIG.get("cdn", "https://cdn.coonlink.com/cloud/don-t-torment-me/")
+STREAM = CONFIG.get("stream") or {}
+SERVICES = CONFIG.get("services") or {}
+
+def absolute(value):
+    return value if "://" in value else CDN + value
+
+def asset_url(key, default):
+    return absolute(STREAM.get(key, default))
+
+BG_VIDEO_URL = asset_url("bg_video", "bg.mp4")
+MUSIC_LIST_URL = asset_url("music_list", "music_list.json")
+FONT_URL = asset_url("font", "shift.ttf")
+LOGO_URL = asset_url("logo", "logo.s.png")
+FRAME_URL = asset_url("frame", "frame.png")
+IP_INFO_URL = SERVICES.get("ip_info", "https://ipv4-check-perf.radar.cloudflare.com/")
+WEATHER_URL = SERVICES.get("weather", "https://api.open-meteo.com/v1/forecast")
+RTMP_URL = SERVICES.get("rtmp", "rtmp://a.rtmp.youtube.com/live2/")
+SITE_URL = SERVICES.get("site_url", "http://localhost:3000")
+DONATION_URL = asset_url("donation_video", "letter-sent-to-santa-donation.webm")
+
+def fetch_json(url, timeout=15):
+    with urllib.request.urlopen(url, timeout=timeout) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+def download(url, path, timeout=60):
+    if os.path.exists(path) and os.path.getsize(path) > 0:
+        return path
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    partial = path + ".part"
+    request = urllib.request.Request(url, headers={"User-Agent": "youtube-stream/1.0"})
+    with urllib.request.urlopen(request, timeout=timeout) as response, open(partial, "wb") as target:
+        shutil.copyfileobj(response, target, CHUNK * 4)
+    os.replace(partial, path)
+    return path
+
+def probe_size(path):
+    try:
+        result = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "v:0", "-show_entries", "stream=width,height", "-of", "csv=p=0", path], capture_output=True, text=True, timeout=30)
+        width, height = result.stdout.strip().split(",")
+        return int(width), int(height)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return 1280, 720
+
+
+def parse_music_list(data):
+    if isinstance(data, dict):
+        data = data.get("tracks") or data.get("files") or data.get("music") or []
+    files = []
+    for item in data if isinstance(data, list) else []:
+        name = item.get("file") if isinstance(item, dict) else item
+        if isinstance(name, str) and name.strip() and name.strip() not in files:
+            files.append(name.strip())
+    return files
+
+class MusicLibrary:
+    def __init__(self, cache_dir, refresh=30, shuffle=False, cdn=CDN, list_url=MUSIC_LIST_URL):
+        self.cache_dir = cache_dir
+        self.refresh = refresh
+        self.shuffle = shuffle
+        self.cdn = cdn
+        self.list_url = list_url
+        self.cond = threading.Condition()
+        self.files = []
+        self.queue = []
+        self.downloads = queue.Queue()
+        self.queued = set()
+        self.failed = set()
+        self.stop = threading.Event()
+
+    def path(self, name):
+        return os.path.join(self.cache_dir, name)
+
+    def is_ready(self, name):
+        return os.path.exists(self.path(name)) and os.path.getsize(self.path(name)) > 0
+
+    def refresh_once(self):
+        try:
+            files = parse_music_list(fetch_json(self.list_url))
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            log(f"music_list.json: {exc}")
+            return
+        with self.cond:
+            added = [name for name in files if name not in self.files]
+            self.files = files
+            for name in added:
+                if name not in self.queued:
+                    self.queued.add(name)
+                    self.downloads.put(name)
+                self.queue.append(name)
+            self.cond.notify_all()
+        if added:
+            log(f"new tracks: {', '.join(added)}")
+
+    def watch(self):
+        while not self.stop.is_set():
+            self.refresh_once()
+            self.stop.wait(self.refresh)
+
+    def download_loop(self):
+        while not self.stop.is_set():
+            try:
+                name = self.downloads.get(timeout=1)
+            except queue.Empty:
+                continue
+            for attempt in range(1, 6):
+                try:
+                    download(self.cdn + name, self.path(name))
+                    with self.cond:
+                        self.failed.discard(name)
+                        self.cond.notify_all()
+                    log(f"downloaded {name}")
+                    break
+                except (urllib.error.URLError, OSError) as exc:
+                    log(f"download {name} failed ({attempt}/5): {exc}")
+                    self.stop.wait(2)
+            else:
+                with self.cond:
+                    self.failed.add(name)
+                    self.cond.notify_all()
+                log(f"giving up on {name}")
+
+    def next_track(self):
+        with self.cond:
+            while not self.stop.is_set():
+                if not self.queue:
+                    if not self.files:
+                        self.cond.wait(2)
+                        continue
+                    order = list(self.files)
+                    if self.shuffle:
+                        random.shuffle(order)
+                    self.queue = order
+                name = self.queue.pop(0)
+                while not self.is_ready(name) and name not in self.failed and not self.stop.is_set():
+                    self.cond.wait(2)
+                if name in self.failed:
+                    self.cond.wait(.5)
+                    continue
+                return self.path(name)
+        return None
+
+class Overlay:
+    def __init__(self, directory, font_path, logo_path, frame_path, donation_path=None, alert_seconds=6, width=1920, height=1080, lat=None, lon=None, city="", video_url="", day_one=None, timezone=None):
+        self.font_path = font_path
+        self.logo_path = logo_path
+        self.frame_path = frame_path
+        self.donation_path = donation_path
+        self.alert_seconds = alert_seconds
+        self.alert_lock = threading.Lock()
+        self.alerts = deque()
+        self.active_alert = None
+        self.width = width
+        self.height = height
+        self.scale = height / self.BASE_HEIGHT
+        self.tz = timezone
+        self.lat = lat
+        self.lon = lon
+        self.city = city
+        self.video_url = video_url
+        self.day_one = day_one
+        os.makedirs(directory, exist_ok=True)
+        self.dir = directory
+        self.fifo = os.path.join(directory, "overlay.pipe")
+        self.lock = threading.Lock()
+        self.texts = {name: "" for name in self.ORDER if name != "subs" or video_url}
+        self.stopping = threading.Event()
+        self.fonts = {}
+        self.frame_cache = {}
+        self.insets = {}
+        self._frame_source = None
+        self._logo = None
+        self._alert_layer = None
+        self._alert_layer_id = None
+        self._plain = None
+        try:
+            os.remove(self.fifo)
+        except FileNotFoundError:
+            pass
+        os.mkfifo(self.fifo)
+        self.donation_size = (self.scaled(640), max(2, round(self.scaled(640) * 9 / 16)))
+        self.donation_frames = self.load_donation_frames()
+        self._base = None
+        self._base_key = None
+
+    def write(self, name, text):
+        with self.lock:
+            self.texts[name] = text
+
+    def load_donation_frames(self):
+        if not self.donation_path:
+            return []
+        width, height = self.donation_size
+        command = ["ffmpeg", "-v", "error", "-c:v", "libvpx-vp9", "-i", self.donation_path, "-vf", f"fps={self.ALERT_FPS},scale={width}:{height}", "-f", "rawvideo", "-pix_fmt", "rgba", "-"]
+        try:
+            result = subprocess.run(command, capture_output=True, timeout=180)
+        except (OSError, subprocess.SubprocessError) as exc:
+            log(f"donation video: {exc}")
+            return []
+        if result.returncode != 0:
+            log(f"donation video: {result.stderr.decode('utf-8', 'replace').strip()[:200]}")
+            return []
+        size = width * height * 4
+        return [result.stdout[i:i + size] for i in range(0, len(result.stdout) - size + 1, size)]
+
+    BASE_HEIGHT = 1080
+    PAD = 12
+    FPS = 12
+    ALERT_FPS = 12
+    ORDER = ("uptime", "clock", "date", "subs", "weather")
+
+    def scaled(self, value):
+        return max(1, round(value * self.scale))
+
+    def font(self, name):
+        from PIL import ImageFont
+        size = self.scaled(44 if name == "clock" else 26)
+        if size not in self.fonts:
+            self.fonts[size] = ImageFont.truetype(self.font_path, size)
+        return self.fonts[size]
+
+    def ornament_inset(self, height):
+        if height not in self.insets:
+            from PIL import Image
+            source = self.frame_source()
+            x0, x1 = self.CUTS["left"]
+            scale = height / source.height
+            piece = source.crop((x0, 0, x1, source.height)).resize((max(1, round((x1 - x0) * scale)), height), Image.LANCZOS)
+            alpha = piece.getchannel("A")
+            inset = 0
+            for y in range(round(height * .35), round(height * .65)):
+                for x in range(piece.width - 1, -1, -1):
+                    if alpha.getpixel((x, y)) > 30:
+                        inset = max(inset, x + 1)
+                        break
+            self.insets[height] = inset
+        return self.insets[height]
+
+    CUTS = {"left": (0, 722), "center": (724, 1446), "right": (1449, 2171), "strip": (1449, 1670)}
+
+    def compose_frame(self, source, width, height, Image):
+        scale = height / source.height
+
+        def piece(name):
+            x0, x1 = self.CUTS[name]
+            image = source.crop((x0, 0, x1, source.height))
+            return image.resize((max(1, round(image.width * scale)), height), Image.LANCZOS)
+
+        left, center, right, strip = piece("left"), piece("center"), piece("right"), piece("strip")
+        composed = Image.new("RGBA", (width, height), (0, 0, 0, 0))
+        composed.alpha_composite(left, (0, 0))
+        composed.alpha_composite(right, (max(0, width - right.width), 0))
+        center_x = (width - center.width) // 2
+        if center.width <= width - left.width - right.width:
+            composed.alpha_composite(center, (center_x, 0))
+            gaps = [(left.width, center_x), (center_x + center.width, width - right.width)]
+        else:
+            gaps = [(left.width, width - right.width)]
+        for x0, x1 in gaps:
+            if x1 > x0:
+                composed.alpha_composite(strip.resize((x1 - x0, height), Image.LANCZOS), (x0, 0))
+        return composed
+
+    def frame_source(self):
+        if self._frame_source is None:
+            from PIL import Image
+            self._frame_source = Image.open(self.frame_path).convert("RGBA")
+        return self._frame_source
+
+    def composed_frame(self, name, width, height):
+        cached = self.frame_cache.get(name)
+        if cached and cached[0] == (width, height):
+            return cached[1]
+        from PIL import Image
+        image = self.compose_frame(self.frame_source(), width, height, Image)
+        self.frame_cache[name] = ((width, height), image)
+        return image
+
+    def logo_image(self):
+        if self._logo is None:
+            from PIL import Image
+            try:
+                logo = Image.open(self.logo_path).convert("RGBA")
+                height = self.scaled(135)
+                self._logo = logo.resize((max(1, round(logo.width * height / logo.height)), height), Image.LANCZOS)
+            except OSError as exc:
+                log(f"logo: {exc}")
+                self._logo = False
+        return self._logo or None
+
+    def add_alert(self, item):
+        with self.alert_lock:
+            if self.active_alert and self.active_alert[0].get("id") == item.get("id"):
+                return
+            if any(alert.get("id") == item.get("id") for alert in self.alerts):
+                return
+            self.alerts.append(item)
+
+    def current_alert(self):
+        with self.alert_lock:
+            now = time.time()
+            if self.active_alert and now - self.active_alert[1] >= self.alert_seconds:
+                self.active_alert = None
+            if self.active_alert is None and self.alerts:
+                self.active_alert = (self.alerts.popleft(), now)
+            return self.active_alert
+
+    @staticmethod
+    def wrap(draw, text, font, max_width, max_lines):
+        words = text.split()
+        lines = []
+        while words and len(lines) < max_lines:
+            line = words.pop(0)
+            while words and draw.textlength(line + " " + words[0], font=font) <= max_width:
+                line += " " + words.pop(0)
+            lines.append(line)
+        if words and lines:
+            line = lines[-1]
+            while line and draw.textlength(line + "...", font=font) > max_width:
+                line = line[:-1]
+            lines[-1] = line.rstrip() + "..."
+        return lines
+
+    def alert_layer(self, item):
+        if self._alert_layer_id != item.get("id"):
+            from PIL import Image, ImageDraw, ImageFont
+            layer = Image.new("RGBA", (self.width, self.scaled(122)), (0, 0, 0, 0))
+            draw = ImageDraw.Draw(layer)
+            stroke = dict(stroke_width=max(1, self.scaled(2)), stroke_fill=(0, 0, 0, 170))
+            draw.text((self.width / 2, 0), str(item.get("name", "")), font=ImageFont.truetype(self.font_path, self.scaled(38)), anchor="mt", fill=(255, 255, 255, 240), **stroke)
+            wish_font = ImageFont.truetype(self.font_path, self.scaled(24))
+            y = self.scaled(52)
+            for line in self.wrap(draw, str(item.get("wish", "")), wish_font, self.scaled(900), 2):
+                draw.text((self.width / 2, y), line, font=wish_font, anchor="mt", fill=(255, 255, 255, 215), **stroke)
+                y += self.scaled(30)
+            self._alert_layer, self._alert_layer_id = layer, item.get("id")
+        return self._alert_layer
+
+    def draw_alert(self, image, item, elapsed):
+        from PIL import Image
+        text, gap = self.alert_layer(item), self.scaled(16)
+        frame_w, frame_h = self.donation_size
+        has_video = bool(self.donation_frames)
+        top = (self.height - (text.height + (frame_h + gap if has_video else 0))) // 2
+        if has_video:
+            image.alpha_composite(Image.frombytes("RGBA", (frame_w, frame_h), self.donation_frames[min(int(elapsed * self.ALERT_FPS), len(self.donation_frames) - 1)]), ((self.width - frame_w) // 2, top))
+            top += frame_h + gap
+        fade = max(0, min(1, (elapsed - .2) / .4, (5.9 - elapsed) / .7))
+        if fade <= 0:
+            return
+        if fade < 1:
+            text = text.copy()
+            text.putalpha(text.getchannel("A").point([round(v * fade) for v in range(256)]))
+        image.alpha_composite(text, (0, top))
+
+    def placements(self, draw):
+        margin = self.scaled(18)
+        main_h = self.scaled(90)
+        clock_h = self.scaled(120)
+        gap = self.scaled(8)
+        with self.lock:
+            texts = dict(self.texts)
+        items = []
+        for name in self.ORDER:
+            text = texts.get(name, "")
+            if not text:
+                continue
+            font = self.font(name)
+            box = draw.textbbox((0, 0), text, font=font)
+            frame_h = clock_h if name == "clock" else main_h
+            pad = self.ornament_inset(frame_h) + self.scaled(self.PAD)
+            frame_w = box[2] - box[0] + 2 * pad
+            if name == "uptime":
+                x, y = margin, margin
+            elif name == "clock":
+                x, y = self.width - margin - frame_w, margin
+            elif name == "date":
+                x, y = margin, self.height - margin - frame_h
+            elif name == "weather":
+                x, y = self.width - margin - frame_w, self.height - margin - frame_h
+            else:
+                x, y = self.width - margin - frame_w, self.height - margin - 2 * frame_h - gap
+            items.append((name, text, font, box, x, y, frame_w, frame_h))
+        return items
+
+    def base_image(self):
+        with self.lock:
+            key = tuple((name, self.texts.get(name, "")) for name in self.ORDER)
+        if key != self._base_key:
+            self._base_key = key
+            self._base = self.render_base()
+        return self._base
+
+    def render_base(self):
+        from PIL import Image, ImageDraw
+        image = Image.new("RGBA", (self.width, self.height), (0, 0, 0, 0))
+        draw = ImageDraw.Draw(image)
+        items = self.placements(draw)
+        for name, text, font, box, x, y, frame_w, frame_h in items:
+            image.alpha_composite(self.composed_frame(name, frame_w, frame_h), (x, y))
+        for name, text, font, box, x, y, frame_w, frame_h in items:
+            text_w, text_h = box[2] - box[0], box[3] - box[1]
+            draw.text((x + (frame_w - text_w) / 2 - box[0], y + (frame_h - text_h) / 2 - box[1]), text, font=font, fill=(255, 255, 255, 217))
+        logo = self.logo_image()
+        if logo:
+            image.alpha_composite(logo, ((self.width - logo.width) // 2, self.scaled(28)))
+        return image
+
+    def render(self):
+        base = self.base_image()
+        alert = self.current_alert()
+        if not alert:
+            if self._plain is None or self._plain[0] is not base:
+                self._plain = (base, base.tobytes())
+            return self._plain[1]
+        image = base.copy()
+        self.draw_alert(image, alert[0], time.time() - alert[1])
+        return image.tobytes()
+
+    def start_writer(self):
+        threading.Thread(target=self.write_loop, daemon=True).start()
+
+    def write_loop(self):
+        blank = bytes(self.width * self.height * 4)
+        while not self.stopping.is_set():
+            try:
+                with open(self.fifo, "wb", buffering=0) as pipe:
+                    while not self.stopping.is_set():
+                        started = time.time()
+                        try:
+                            payload = self.render()
+                        except Exception as exc:
+                            log(f"overlay: {exc}")
+                            payload = blank
+                        view = memoryview(payload)
+                        while view:
+                            written = pipe.write(view)
+                            if not written:
+                                raise BrokenPipeError
+                            view = view[written:]
+                        interval = 1 / self.FPS
+                        time.sleep(max(0.02, interval - (time.time() - started)))
+            except OSError as exc:
+                log(f"overlay pipe: {exc}")
+                self.stopping.wait(1)
+
+    def filter_complex(self):
+        return "[0:v][2:v]overlay=0:0:format=auto[vout]"
+
+    def start(self):
+        threading.Thread(target=self.clock_loop, daemon=True).start()
+        threading.Thread(target=self.weather_loop, daemon=True).start()
+        if self.video_url:
+            threading.Thread(target=self.subscribers_loop, daemon=True).start()
+
+    def clock_loop(self):
+        started = datetime.now(self.tz)
+        while True:
+            now = datetime.now(self.tz)
+            seconds = int((now - started).total_seconds())
+            hours, rest = divmod(seconds, 3600)
+            minutes, secs = divmod(rest, 60)
+            day = (now.date() - (self.day_one or started.date())).days + 1
+            self.write("clock", now.strftime("%H.%M.%S"))
+            self.write("uptime", f"LIVE {hours}h {minutes:02d}m {secs:02d}s | started {started.strftime('%H.%M')}")
+            self.write("date", f"{now.strftime('%A, %d %B %Y')} | day {day}")
+            time.sleep(1)
+
+    def weather_loop(self):
+        lat, lon, city = self.lat, self.lon, self.city
+        while True:
+            try:
+                if lat is None or lon is None:
+                    info = fetch_json(IP_INFO_URL)
+                    lat = lat if lat is not None else float(info["latitude"])
+                    lon = lon if lon is not None else float(info["longitude"])
+                    city = city or str(info.get("city") or "")
+                query = urlencode({"latitude": lat, "longitude": lon, "current": "temperature_2m,wind_speed_10m,precipitation,weather_code", "timezone": "auto"})
+                current = fetch_json(WEATHER_URL + "?" + query).get("current") or {}
+                temperature = current.get("temperature_2m")
+                if temperature is not None:
+                    description = WEATHER_CODES.get(current.get("weather_code"), "Weather")
+                    parts = [f"{city + ' | ' if city else ''}{round(temperature)}°C"]
+                    wind = current.get("wind_speed_10m")
+                    if wind is not None:
+                        parts.append(f"{round(wind)} km/h")
+                    parts.append(description)
+                    rain = current.get("precipitation")
+                    if rain:
+                        parts.append(f"{rain:g} mm")
+                    self.write("weather", " | ".join(parts))
+            except (urllib.error.URLError, OSError, ValueError, KeyError, TypeError) as exc:
+                log(f"weather: {exc}")
+            time.sleep(600)
+
+    def subscribers_loop(self):
+        while True:
+            try:
+                result = subprocess.run(["yt-dlp", "--dump-single-json", "--no-warnings", "--skip-download", self.video_url],capture_output=True, text=True, timeout=120)
+                if result.returncode == 0:
+                    count = json.loads(result.stdout).get("channel_follower_count")
+                    if isinstance(count, int):
+                        self.write("subs", f"Subscribers {count:,}".replace(",", " "))
+                else:
+                    log("subscribers: yt-dlp could not read the channel")
+            except (OSError, ValueError, subprocess.SubprocessError) as exc:
+                log(f"subscribers: {exc}")
+            time.sleep(600)
+
+class Donations:
+    """Polls the site API for new letters and feeds them to the overlay as alerts."""
+
+    def __init__(self, url, cursor_path, overlay, poll=5):
+        self.url = url
+        self.cursor_path = cursor_path
+        self.overlay = overlay
+        self.poll = poll
+        self.stop = threading.Event()
+        self.cursor = self.load_cursor()
+
+    def load_cursor(self):
+        try:
+            with open(self.cursor_path, encoding="utf-8") as handle:
+                return int(handle.read().strip() or 0)
+        except (OSError, ValueError):
+            return None
+
+    def save_cursor(self):
+        try:
+            os.makedirs(os.path.dirname(self.cursor_path), exist_ok=True)
+            tmp = self.cursor_path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as handle:
+                handle.write(str(self.cursor))
+            os.replace(tmp, self.cursor_path)
+        except OSError as exc:
+            log(f"donations cursor: {exc}")
+
+    def run(self):
+        last_error = None
+        while not self.stop.is_set():
+            try:
+                query = "" if self.cursor is None else f"?after={self.cursor}"
+                data = fetch_json(self.url + query)
+                last_error = None
+                if self.cursor is None:
+                    self.cursor = int(data.get("last") or 0)
+                else:
+                    for item in data.get("items") or []:
+                        if int(item.get("id") or 0) > self.cursor:
+                            self.overlay.add_alert(item)
+                            self.cursor = int(item["id"])
+                self.save_cursor()
+            except (urllib.error.URLError, OSError, ValueError, TypeError) as exc:
+                if str(exc) != last_error:
+                    log(f"donations: {exc}")
+                    last_error = str(exc)
+            self.stop.wait(self.poll)
+
+def encoder_args(live, record, key):
+    if live:
+        return ["-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency","-pix_fmt", "yuv420p", "-b:v", "2500k", "-maxrate", "2500k", "-bufsize", "5000k","-g", "48", "-keyint_min", "48", "-sc_threshold", "0","-c:a", "aac", "-b:a", "160k","-f", "flv", RTMP_URL + key]
+    return ["-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p","-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", record]
+
+def main():
+    parser = argparse.ArgumentParser(description="Background video with music, recorded locally or streamed to YouTube.")
+    parser.add_argument("--duration", type=float, default=0, help="seconds to run; 0 = until Ctrl+C")
+    parser.add_argument("--record", default="stream-test.mp4", help="output file in test mode")
+    parser.add_argument("--refresh", type=float, default=30, help="how often to re-read music_list.json")
+    parser.add_argument("--shuffle", action="store_true", help="shuffle the playlist")
+    parser.add_argument("--fast", action="store_true", help="encode the test recording as fast as possible instead of real time")
+    parser.add_argument("--cache", default=CACHE_DIR, help="where to keep downloaded video and music")
+    parser.add_argument("--live", action="store_true", help="stream to YouTube (needs a stream key)")
+    parser.add_argument("--key", default=os.environ.get("YOUTUBE_STREAM_KEY", ""), help="YouTube stream key (or YOUTUBE_STREAM_KEY)")
+    parser.add_argument("--cdn", default=CDN, help="base URL for music files")
+    parser.add_argument("--music-list", default=MUSIC_LIST_URL, help="URL of the track list")
+    parser.add_argument("--no-overlay", action="store_true", help="do not draw the info overlay")
+    parser.add_argument("--lat", type=float, default=59.4222, help="weather latitude")
+    parser.add_argument("--lon", type=float, default=24.6459, help="weather longitude")
+    parser.add_argument("--city", default="Tallinn", help="place name shown next to the weather")
+    parser.add_argument("--timezone", default="Europe/Tallinn", help="timezone for the clock overlay")
+    parser.add_argument("--day-one", default="", help="YYYY-MM-DD to count overlay days from")
+    parser.add_argument("--youtube-video", default="", help="YouTube video URL for the subscriber count (contacts YouTube)")
+    parser.add_argument("--donations-url", default=SITE_URL.rstrip("/") + "/api/donations", help="site API that returns new letters")
+    parser.add_argument("--alert-seconds", type=float, default=6, help="how long a donation alert stays on screen")
+    parser.add_argument("--no-alerts", action="store_true", help="do not show donation alerts")
+    parser.add_argument("--test-alert", action="store_true", help="show a fake donation alert after 2 seconds (preview)")
+    args = parser.parse_args()
+
+    if args.live and not args.key:
+        parser.error("--live needs a stream key (--key or YOUTUBE_STREAM_KEY); refusing to contact YouTube without one.")
+    if args.key and not args.live:
+        log("stream key ignored: --live not given")
+
+    day_one = None
+    if args.day_one:
+        try:
+            day_one = datetime.strptime(args.day_one, "%Y-%m-%d").date()
+        except ValueError:
+            parser.error("--day-one must be YYYY-MM-DD")
+
+    try:
+        tz = ZoneInfo(args.timezone)
+    except (ZoneInfoNotFoundError, ValueError):
+        parser.error(f"unknown timezone: {args.timezone}")
+
+    cache_dir = os.path.abspath(args.cache)
+    os.makedirs(cache_dir, exist_ok=True)
+    log("preparing background video")
+    bg_path = download(BG_VIDEO_URL, os.path.join(cache_dir, "bg.mp4"))
+    library = MusicLibrary(cache_dir, refresh=args.refresh, shuffle=args.shuffle, cdn=args.cdn, list_url=args.music_list)
+    for target in (library.watch, library.download_loop):
+        threading.Thread(target=target, daemon=True).start()
+
+    overlay = None
+    logo_path = None
+    frame_path = None
+    if not args.no_overlay:
+        try:
+            font_path = download(FONT_URL, os.path.join(cache_dir, "shift.ttf"))
+            logo_path = download(LOGO_URL, os.path.join(cache_dir, "logo.s.png"))
+            frame_path = download(FRAME_URL, os.path.join(cache_dir, "frame.png"))
+            donation_path = download(DONATION_URL, os.path.join(cache_dir, "donation.webm"))
+            width, height = probe_size(bg_path)
+            overlay = Overlay(os.path.join(cache_dir, "overlay"), font_path, logo_path, frame_path, donation_path=donation_path, alert_seconds=args.alert_seconds, width=width, height=height, lat=args.lat, lon=args.lon, city=args.city, video_url=args.youtube_video, day_one=day_one, timezone=tz)
+            overlay.start()
+        except (urllib.error.URLError, OSError) as exc:
+            overlay = None
+            log(f"overlay disabled: {exc}")
+
+    if args.live:
+        for remaining in range(5, 0, -1):
+            log(f"LIVE in {remaining}s - Ctrl+C to cancel")
+            time.sleep(1)
+
+    command = ["ffmpeg", "-hide_banner", "-loglevel", "warning", "-y"]
+    if args.live or not args.fast:
+        command += ["-re"]
+        if not args.live:
+            log("recording in real time (use --fast to encode faster)")
+    command += ["-stream_loop", "-1", "-i", bg_path,"-f", "s16le", "-ar", str(SAMPLE_RATE), "-ac", str(CHANNELS), "-i", "pipe:0"]
+    if overlay:
+        command += ["-analyzeduration", "0", "-fpsprobesize", "0", "-f", "rawvideo", "-pixel_format", "rgba", "-video_size", f"{width}x{height}", "-framerate", str(overlay.FPS), "-i", overlay.fifo]
+    if args.duration > 0:
+        command += ["-t", str(args.duration)]
+    if overlay:
+        command += ["-filter_complex", overlay.filter_complex(), "-map", "[vout]", "-map", "1:a:0"]
+    else:
+        command += ["-map", "0:v:0", "-map", "1:a:0"]
+    command += encoder_args(args.live, args.record, args.key)
+    log(" ".join(command).replace(args.key, "***") if args.live else " ".join(command))
+    
+    process = subprocess.Popen(command, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
+
+    def pump_stderr():
+        for line in process.stderr:
+            text = line.decode("utf-8", "replace").rstrip()
+            if "Resumed reading at pts" in text:
+                continue
+            print(text, file=sys.stderr, flush=True)
+    threading.Thread(target=pump_stderr, daemon=True).start()
+    if overlay:
+        overlay.start_writer()
+    donations = None
+    if overlay and not args.no_alerts:
+        donations = Donations(args.donations_url, os.path.join(cache_dir, "donations.cursor"), overlay)
+        threading.Thread(target=donations.run, daemon=True).start()
+    if overlay and args.test_alert:
+        def fake_alert():
+            time.sleep(2)
+            overlay.add_alert({"id": -1, "name": "Alex", "wish": "I want a warm scarf and a very long holiday with my family somewhere far from work"})
+        threading.Thread(target=fake_alert, daemon=True).start()
+
+    def feed_audio():
+        while not library.stop.is_set() and process.poll() is None:
+            track = library.next_track()
+            if not track:
+                continue
+            decoder = subprocess.Popen(["ffmpeg", "-v", "error", "-i", track, "-f", "s16le", "-acodec", "pcm_s16le","-ar", str(SAMPLE_RATE), "-ac", str(CHANNELS), "-"],stdout=subprocess.PIPE)
+            try:
+                while True:
+                    chunk = decoder.stdout.read(CHUNK)
+                    if not chunk:
+                        break
+                    process.stdin.write(chunk)
+                    process.stdin.flush()
+                log(f"played {os.path.basename(track)}")
+            except (BrokenPipeError, ValueError):
+                pass
+            finally:
+                if decoder.poll() is None:
+                    decoder.kill()
+                decoder.stdout.close()
+                decoder.wait()
+
+    threading.Thread(target=feed_audio, daemon=True).start()
+
+    try:
+        process.wait()
+    except KeyboardInterrupt:
+        log("stopping")
+    finally:
+        library.stop.set()
+        if overlay:
+            overlay.stopping.set()
+        if donations:
+            donations.stop.set()
+        try:
+            process.stdin.close()
+        except (BrokenPipeError, OSError):
+            pass
+        if process.poll() is None:
+            process.terminate()
+        process.wait()
+
+    if not args.live:
+        log(f"saved {args.record}")
+
+if __name__ == "__main__":
+    main()

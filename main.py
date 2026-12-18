@@ -22,6 +22,42 @@ except ImportError:
     import psycopg2 as pg
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
+CONFIG_PATH = os.path.join(ROOT, "config.json")
+
+def load_config(path):
+    try:
+        with open(path, encoding="utf-8") as handle:
+            data = json.load(handle)
+        return data if isinstance(data, dict) else {}
+    except FileNotFoundError:
+        print(f"config.json not found: {path}", flush=True)
+        return {}
+    except (OSError, ValueError) as exc:
+        print(f"config.json: {exc}", flush=True)
+        return {}
+
+CONFIG = load_config(CONFIG_PATH)
+
+def config_tokens(config):
+    cdn = config.get("cdn", "")
+    tokens = {"cdn": cdn}
+    def collect(prefix, values):
+        for key, value in values.items():
+            if isinstance(value, dict):
+                collect(f"{prefix}{key}.", value)
+            elif isinstance(value, str):
+                tokens[f"{prefix}{key}"] = value if "://" in value else cdn + value
+    for section, values in config.items():
+        if isinstance(values, dict):
+            collect(f"{section}.", values)
+    return tokens
+
+TOKENS = config_tokens(CONFIG)
+
+def render_tokens(text):
+    for token, value in TOKENS.items():
+        text = text.replace("{{" + token + "}}", value)
+    return text
 
 def load_env(path):
     try:
@@ -215,6 +251,40 @@ class Handler(SimpleHTTPRequestHandler):
         referer = self.headers.get("Referer")
         return bool(referer) and urlparse(referer).hostname in hosts
 
+    TEMPLATED_EXTENSIONS = {".html", ".css", ".js"}
+
+    def templated_path(self):
+        path = self.translate_path(urlparse(self.path).path)
+        if os.path.isdir(path):
+            path = os.path.join(path, "index.html")
+        if os.path.splitext(path)[1] in self.TEMPLATED_EXTENSIONS and os.path.isfile(path):
+            return path
+        return None
+
+    def send_templated(self, path, with_body=True):
+        try:
+            with open(path, encoding="utf-8") as handle:
+                payload = render_tokens(handle.read()).encode("utf-8")
+        except OSError:
+            return False
+        self.send_response(200)
+        self.send_header("Content-Type", self.guess_type(path))
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        if with_body:
+            self.wfile.write(payload)
+        return True
+
+    def do_HEAD(self):
+        parsed = urlparse(self.path)
+        if parsed.path.startswith("/.") or parsed.path in ("/letters.db", "/letters.jsonl"):
+            self.send_error(404)
+            return
+        path = self.templated_path()
+        if path and self.send_templated(path, with_body=False):
+            return
+        super().do_HEAD()
+
     def do_GET(self):
         parsed = urlparse(self.path)
         if parsed.path.startswith("/.") or parsed.path in ("/letters.db", "/letters.jsonl"):
@@ -235,6 +305,22 @@ class Handler(SimpleHTTPRequestHandler):
             fingerprint = parse_qs(parsed.query).get("fp", [""])[0]
             sent = bool(re.fullmatch(r"[0-9a-f]{64}", fingerprint or "")) and wish_spent(fingerprint)
             self.send_json(200, {"sent": sent})
+            return
+        if parsed.path == "/api/donations":
+            after = parse_qs(parsed.query).get("after", ["0"])[0]
+            try:
+                after_id = max(0, int(after))
+            except ValueError:
+                after_id = 0
+            with db_connection() as con, con.cursor() as cur:
+                cur.execute("SELECT id, received_at, name, wish FROM wishes WHERE id > %s ORDER BY id LIMIT 20", (after_id,))
+                items = [{"id": row[0], "received_at": row[1], "name": row[2], "wish": row[3][:160]} for row in cur.fetchall()]
+                cur.execute("SELECT COALESCE(MAX(id), 0) FROM wishes")
+                last = cur.fetchone()[0]
+            self.send_json(200, {"items": items, "last": last})
+            return
+        path = self.templated_path()
+        if path and self.send_templated(path):
             return
         super().do_GET()
 
