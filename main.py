@@ -185,7 +185,7 @@ LINK_MASK = "[link]"
 TLDS = "com|net|org|info|biz|ru|ee|su|ua|kz|io|xyz|top|cc|tk|ml|ga|cf|gg|ly|pw|ws|cn|de|fi|lv|lt|bet|vip|casino|club|site|online|shop|click|link"
 LINK_RE = re.compile(rf"[\w-]{{2,}}(?:\s*(?:\.|\(\.\)|\[\.\])\s*|\s+(?:dot|точка)\s+)(?:{TLDS})\b", re.I)
 STRONG_RE = re.compile(r"https?:|www\.|\bt\s*\.\s*me\b|@\w|(?:\d[\s().-]*){9,}", re.I)
-SPAM_RE = re.compile(r"casino|казино|казик|xbet|вулкан|ставк|букмекер|betting|крипто|crypto|usdt|bitcoin|биткоин|forex|форекс|займ|промокод|promocode|бонус|bonus|порно|porn|секс|viagra|onlyfans|заработок|заработк|jackpot|джекпот", re.I)
+SPAM_RE = re.compile(r"\b(?:casino|казино|казик|1?xbet|букмекер|ставк|betting|крипто|crypto|usdt|bitcoin|биткоин|forex|форекс|займ(?:ы|а|у|ом|е|ов)?\b|заработ(?:ок|ка|ку|ке|ки)\b|промокод|promocode|бонус|bonus|порно|porn|секс|viagra|onlyfans|jackpot|джекпот)", re.I)
 
 def mask_links(text):
     return LINK_RE.sub(LINK_MASK, text)
@@ -228,7 +228,7 @@ def validate_letter(name, wish):
 
     if STRONG_RE.search(wish) or STRONG_RE.search(name):
         return "Links, contacts and code are not allowed in letters.", True
-    if SPAM_RE.search(wish) or SPAM_RE.search(normalize_for_check(wish)) or SPAM_RE.search(name):
+    if SPAM_RE.search(wish) or SPAM_RE.search(name):
         return "This kind of message is not allowed here.", True
     if looks_like_garbage(wish):
         return "Please write a normal wish in a few words.", False

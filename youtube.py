@@ -60,6 +60,7 @@ IP_INFO_URL = SERVICES.get("ip_info", "https://ipv4-check-perf.radar.cloudflare.
 WEATHER_URL = SERVICES.get("weather", "https://api.open-meteo.com/v1/forecast")
 RTMP_URL = SERVICES.get("rtmp", "rtmp://a.rtmp.youtube.com/live2/")
 SITE_URL = SERVICES.get("site_url", "http://localhost:3000")
+TTS_URL = SERVICES.get("tts", "https://ttsai.coonlink.com")
 DONATION_URL = asset_url("donation_video", "letter-sent-to-santa-donation.webm")
 ALERT_SOUND_URL = asset_url("alert_sound", "sound_of_a_piece_of.wav")
 
@@ -85,6 +86,14 @@ def probe_size(path):
         return int(width), int(height)
     except (OSError, ValueError, subprocess.SubprocessError):
         return 1280, 720
+
+
+def probe_duration(path):
+    try:
+        result = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path], capture_output=True, text=True, timeout=30)
+        return float(result.stdout.strip())
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return 0
 
 
 def parse_music_list(data):
@@ -184,26 +193,29 @@ class MusicLibrary:
                 return self.path(name)
         return None
 
-class AlertSound:
-    """Mixes a short wav into the music stream when an alert starts."""
+class AudioMix:
 
-    def __init__(self, path):
-        self.samples = self.decode(path)
+    def __init__(self, chime_path, duck=.3, ramp=9600):
+        self.chime = self.decode(chime_path)
+        self.duck = duck
+        self.ramp = max(1, ramp)
         self.lock = threading.Lock()
-        self.pending = deque()
+        self.clips = []
 
     @staticmethod
     def decode(path):
+        if not path:
+            return None
         try:
             result = subprocess.run(
                 ["ffmpeg", "-v", "error", "-i", path, "-f", "s16le", "-acodec", "pcm_s16le", "-ar", str(SAMPLE_RATE), "-ac", str(CHANNELS), "-"],
                 capture_output=True, timeout=60,
             )
         except (OSError, subprocess.SubprocessError) as exc:
-            log(f"alert sound: {exc}")
+            log(f"audio: {exc}")
             return None
         if result.returncode != 0:
-            log("alert sound: could not decode")
+            log(f"audio: could not decode {path}")
             return None
         samples = array("h")
         samples.frombytes(result.stdout)
@@ -212,27 +224,87 @@ class AlertSound:
         return samples
 
     def trigger(self):
-        if self.samples:
+        if self.chime:
             with self.lock:
-                self.pending.append(0)
+                self.clips.append([self.chime, 0, False])
+
+    def trigger_voice(self, path):
+        samples = self.decode(path)
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        if samples:
+            with self.lock:
+                self.clips.append([samples, 0, True])
 
     def mix(self, chunk):
         with self.lock:
-            if not self.pending:
+            if not self.clips:
                 return chunk
-            offsets = list(self.pending)
-            self.pending.clear()
+            clips = self.clips
+            self.clips = []
         length = len(chunk)
+        voice = next((clip for clip in clips if clip[2]), None)
+        if voice:
+            samples, offset = voice[0], voice[1]
+            total = len(samples)
+            for index in range(length):
+                position = offset + index
+                level = min(1, position / self.ramp, max(0, total - position) / self.ramp)
+                chunk[index] = round(chunk[index] * (1 - (1 - self.duck) * level))
         keep = []
-        for offset in offsets:
-            for index, value in enumerate(self.samples[offset:offset + length]):
+        for samples, offset, is_voice in clips:
+            for index, value in enumerate(samples[offset:offset + length]):
                 mixed = chunk[index] + value
                 chunk[index] = 32767 if mixed > 32767 else (-32768 if mixed < -32768 else mixed)
-            if offset + length < len(self.samples):
-                keep.append(offset + length)
+            if offset + length < len(samples):
+                keep.append([samples, offset + length, is_voice])
         with self.lock:
-            self.pending.extend(keep)
+            self.clips.extend(keep)
         return chunk
+
+
+class TextToSpeech:
+
+    def __init__(self, base_url, directory, timeout=15):
+        self.base_url = base_url.rstrip("/")
+        self.directory = directory
+        self.timeout = timeout
+
+    def synthesize(self, text):
+        text = (text or "").strip()
+        if not text:
+            return None
+        try:
+            request = urllib.request.Request(
+                self.base_url + "/tts",
+                data=json.dumps({"text": text}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+            )
+            with urllib.request.urlopen(request, timeout=15) as response:
+                job = json.loads(response.read().decode("utf-8")).get("job_id")
+            if not job:
+                return None
+            deadline = time.time() + self.timeout
+            while time.time() < deadline:
+                time.sleep(1)
+                with urllib.request.urlopen(f"{self.base_url}/jobs/{job}", timeout=15) as response:
+                    data = response.read()
+                if data[:4] == b"RIFF":
+                    os.makedirs(self.directory, exist_ok=True)
+                    path = os.path.join(self.directory, f"{job}.wav")
+                    with open(path, "wb") as handle:
+                        handle.write(data)
+                    return path
+                if json.loads(data.decode("utf-8")).get("status") not in ("queued", "processing"):
+                    log("tts: job failed")
+                    return None
+        except (urllib.error.URLError, OSError, ValueError) as exc:
+            log(f"tts: {exc}")
+            return None
+        log("tts: timed out, alert goes without voice")
+        return None
 
 
 class Overlay:
@@ -243,6 +315,7 @@ class Overlay:
         self.donation_path = donation_path
         self.alert_seconds = alert_seconds
         self.sound = sound
+        self.on_alert = None
         self.alert_lock = threading.Lock()
         self.alerts = deque()
         self.active_alert = None
@@ -395,12 +468,18 @@ class Overlay:
     def current_alert(self):
         with self.alert_lock:
             now = time.time()
-            if self.active_alert and now - self.active_alert[1] >= self.alert_seconds:
+            if self.active_alert and now - self.active_alert[1] >= self.active_alert[2]:
                 self.active_alert = None
             if self.active_alert is None and self.alerts:
-                self.active_alert = (self.alerts.popleft(), now)
+                item = self.alerts.popleft()
+                duration = max(self.alert_seconds, float(item.get("voice_seconds") or 0) + 1)
+                self.active_alert = (item, now, duration)
                 if self.sound:
                     self.sound.trigger()
+                    if item.get("voice"):
+                        self.sound.trigger_voice(item["voice"])
+                if self.on_alert:
+                    self.on_alert(item)
             return self.active_alert
 
     @staticmethod
@@ -434,7 +513,7 @@ class Overlay:
             self._alert_layer, self._alert_layer_id = layer, item.get("id")
         return self._alert_layer
 
-    def draw_alert(self, image, item, elapsed):
+    def draw_alert(self, image, item, elapsed, duration):
         from PIL import Image
         text, gap = self.alert_layer(item), self.scaled(16)
         frame_w, frame_h = self.donation_size
@@ -443,7 +522,7 @@ class Overlay:
         if has_video:
             image.alpha_composite(Image.frombytes("RGBA", (frame_w, frame_h), self.donation_frames[min(int(elapsed * self.ALERT_FPS), len(self.donation_frames) - 1)]), ((self.width - frame_w) // 2, top))
             top += frame_h + gap
-        fade = max(0, min(1, (elapsed - .2) / .4, (5.9 - elapsed) / .7))
+        fade = max(0, min(1, (elapsed - .2) / .4, (duration - .1 - elapsed) / .7))
         if fade <= 0:
             return
         if fade < 1:
@@ -512,7 +591,7 @@ class Overlay:
                 self._plain = (base, base.tobytes())
             return self._plain[1]
         image = base.copy()
-        self.draw_alert(image, alert[0], time.time() - alert[1])
+        self.draw_alert(image, alert[0], time.time() - alert[1], alert[2])
         return image.tobytes()
 
     def start_writer(self):
@@ -607,13 +686,16 @@ class Overlay:
 
 class Donations:
 
-    def __init__(self, url, cursor_path, overlay, poll=5):
+    def __init__(self, url, cursor_path, overlay, poll=5, on_item=None):
         self.url = url
         self.cursor_path = cursor_path
         self.overlay = overlay
         self.poll = poll
+        self.on_item = on_item or overlay.add_alert
         self.stop = threading.Event()
+        self.lock = threading.Lock()
         self.cursor = self.load_cursor()
+        self.shown = self.cursor
 
     def load_cursor(self):
         try:
@@ -622,15 +704,20 @@ class Donations:
         except (OSError, ValueError):
             return None
 
-    def save_cursor(self):
-        try:
-            os.makedirs(os.path.dirname(self.cursor_path), exist_ok=True)
-            tmp = self.cursor_path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as handle:
-                handle.write(str(self.cursor))
-            os.replace(tmp, self.cursor_path)
-        except OSError as exc:
-            log(f"donations cursor: {exc}")
+    def mark_shown(self, item_id):
+        """Persist the cursor only once a letter has actually been shown."""
+        with self.lock:
+            if self.shown is not None and item_id <= self.shown:
+                return
+            self.shown = item_id
+            try:
+                os.makedirs(os.path.dirname(self.cursor_path), exist_ok=True)
+                tmp = self.cursor_path + ".tmp"
+                with open(tmp, "w", encoding="utf-8") as handle:
+                    handle.write(str(self.shown))
+                os.replace(tmp, self.cursor_path)
+            except OSError as exc:
+                log(f"donations cursor: {exc}")
 
     def run(self):
         last_error = None
@@ -641,12 +728,12 @@ class Donations:
                 last_error = None
                 if self.cursor is None:
                     self.cursor = int(data.get("last") or 0)
+                    self.mark_shown(self.cursor)
                 else:
                     for item in data.get("items") or []:
                         if int(item.get("id") or 0) > self.cursor:
-                            self.overlay.add_alert(item)
+                            self.on_item(item)
                             self.cursor = int(item["id"])
-                self.save_cursor()
             except (urllib.error.URLError, OSError, ValueError, TypeError) as exc:
                 if str(exc) != last_error:
                     log(f"donations: {exc}")
@@ -681,6 +768,7 @@ def main():
     parser.add_argument("--alert-seconds", type=float, default=6, help="how long a donation alert stays on screen")
     parser.add_argument("--no-alerts", action="store_true", help="do not show donation alerts")
     parser.add_argument("--test-alert", action="store_true", help="show a fake donation alert after 2 seconds (preview)")
+    parser.add_argument("--tts-timeout", type=float, default=15, help="how long to wait for the spoken letter before showing the alert without it")
     args = parser.parse_args()
 
     if args.live and not args.key:
@@ -712,13 +800,20 @@ def main():
     logo_path = None
     frame_path = None
     sound = None
+    tts = None
+    voice_queue = queue.Queue()
     if not args.no_overlay:
         try:
             font_path = download(FONT_URL, os.path.join(cache_dir, "shift.ttf"))
             logo_path = download(LOGO_URL, os.path.join(cache_dir, "logo.s.png"))
             frame_path = download(FRAME_URL, os.path.join(cache_dir, "frame.png"))
             donation_path = download(DONATION_URL, os.path.join(cache_dir, "donation.webm"))
-            sound = AlertSound(download(ALERT_SOUND_URL, os.path.join(cache_dir, "alert.wav")))
+            try:
+                sound = AudioMix(download(ALERT_SOUND_URL, os.path.join(cache_dir, "alert.wav")))
+            except (urllib.error.URLError, OSError) as exc:
+                sound = AudioMix(None)
+                log(f"alert sound: {exc}")
+            tts = TextToSpeech(TTS_URL, os.path.join(cache_dir, "tts"), timeout=args.tts_timeout)
             width, height = probe_size(bg_path)
             overlay = Overlay(os.path.join(cache_dir, "overlay"), font_path, logo_path, frame_path, donation_path=donation_path, alert_seconds=args.alert_seconds, sound=sound, width=width, height=height, lat=args.lat, lon=args.lon, city=args.city, video_url=args.youtube_video, day_one=day_one, timezone=tz)
             overlay.start()
@@ -759,14 +854,29 @@ def main():
     threading.Thread(target=pump_stderr, daemon=True).start()
     if overlay:
         overlay.start_writer()
+
+    def voice_worker():
+        while True:
+            item = voice_queue.get()
+            if item is None:
+                return
+            voice = tts.synthesize(str(item.get("wish", "")).replace("[link]", "")) if tts else None
+            if voice:
+                item["voice"] = voice
+                item["voice_seconds"] = probe_duration(voice)
+            overlay.add_alert(item)
+
+    if overlay:
+        threading.Thread(target=voice_worker, daemon=True).start()
     donations = None
     if overlay and not args.no_alerts:
-        donations = Donations(args.donations_url, os.path.join(cache_dir, "donations.cursor"), overlay)
+        donations = Donations(args.donations_url, os.path.join(cache_dir, "donations.cursor"), overlay, on_item=voice_queue.put)
+        overlay.on_alert = lambda item: donations.mark_shown(int(item.get("id") or 0))
         threading.Thread(target=donations.run, daemon=True).start()
     if overlay and args.test_alert:
         def fake_alert():
             time.sleep(2)
-            overlay.add_alert({"id": -1, "name": "Alex", "wish": "I want a warm scarf and a very long holiday with my family somewhere far from work"})
+            voice_queue.put({"id": -1, "name": "Alex", "wish": "I want a warm scarf and a very long holiday with my family somewhere far from work"})
         threading.Thread(target=fake_alert, daemon=True).start()
 
     def feed_audio():
