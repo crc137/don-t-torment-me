@@ -322,7 +322,7 @@
 
     let paidCheckout = '';
     let skipBusy = false;
-    let payBlockShown = false;
+    let payModal = null;
 
     function loadSumupSdk() {
       if (window.SumupCard) return Promise.resolve();
@@ -338,24 +338,19 @@
       return window.sumupSdkPromise;
     }
 
-    function showPayBlock(price) {
-      if (payBlockShown) return;
-      payBlockShown = true;
-      const block = document.createElement('div');
-      block.id = 'pay-block';
-      const message = document.createElement('p');
-      message.textContent = 'The line is long right now.';
-      const pay = document.createElement('button');
-      pay.type = 'button';
-      pay.textContent = `Pay €${Number(price).toFixed(2)} and send now`;
-      const free = document.createElement('button');
-      free.type = 'button';
-      free.textContent = 'Send for free';
-      const card = document.createElement('div');
-      card.id = 'sumup-card';
-      block.append(message, pay, free, card);
-      form.querySelector('.letter-actions').before(block);
-      free.addEventListener('click', () => { skipBusy = true; block.remove(); form.requestSubmit(); });
+    function showPayModal(price) {
+      if (payModal) return;
+      payModal = document.createElement('div');
+      payModal.id = 'pay-modal';
+      payModal.innerHTML = '<div class="pay-panel"><button type="button" class="pay-close" aria-label="Close">×</button><p>The line is long right now.</p><button type="button" class="primary" data-role="pay">Pay €' + Number(price).toFixed(2) + ' and send now</button><button type="button" data-role="free">Send for free</button><div id="sumup-card"></div></div>';
+      document.body.append(payModal);
+      const message = payModal.querySelector('p');
+      const pay = payModal.querySelector('[data-role="pay"]');
+      const free = payModal.querySelector('[data-role="free"]');
+      const close = () => { payModal.remove(); payModal = null; };
+      payModal.querySelector('.pay-close').addEventListener('click', close);
+      payModal.addEventListener('click', (event) => { if (event.target === payModal) close(); });
+      free.addEventListener('click', () => { skipBusy = true; close(); form.requestSubmit(); });
       pay.addEventListener('click', async () => {
         pay.disabled = true;
         free.disabled = true;
@@ -370,7 +365,7 @@
             const status = body && typeof body === 'object' && 'status' in body ? String(body.status || '') : '';
             if (type === 'success') {
               paidCheckout = result.id;
-              block.remove();
+              close();
               form.requestSubmit();
             } else {
               message.textContent = `Payment: ${type}${status ? ' (' + status + ')' : ''}`;
@@ -392,7 +387,7 @@
       if (!paidCheckout && !skipBusy) {
         try {
           const load = await fetch('/api/load').then((response) => response.json());
-          if (load.busy) { showPayBlock(load.price); return; }
+          if (load.busy) { showPayModal(load.price); return; }
         } catch {}
       }
       const submitButton = form.querySelector('button[type="submit"]');
