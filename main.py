@@ -1,16 +1,339 @@
 #!/usr/bin/env python3
+
+import json
 import os
+import re
+import secrets
+import sqlite3
+import threading
+import time
+import unicodedata
+from collections import defaultdict, deque
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from http.cookies import SimpleCookie
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from ipaddress import ip_address
+from urllib.parse import parse_qs, urlparse
+
+try:
+    import psycopg as pg
+except ImportError:
+    import psycopg2 as pg
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+
+def load_env(path):
+    try:
+        with open(path, encoding="utf-8") as env_file:
+            for line in env_file:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, value = line.split("=", 1)
+                os.environ.setdefault(key.strip(), value.strip().strip("\"'"))
+    except OSError:
+        pass
+
+load_env(os.path.join(ROOT, ".env"))
 
 PORT = int(os.environ.get("PORT", "3000"))
 HOST = os.environ.get("HOST", "0.0.0.0")
-ROOT = os.path.dirname(os.path.abspath(__file__))
+INBOX = os.path.join(ROOT, "letters.jsonl")
+DB_PATH = os.path.join(ROOT, "letters.db")
+TOKEN_COOKIE = "wish_token"
+MAX_LETTERS_PER_IP = 3
+BLOCKED_WORDS = {"блядь", "бля", "сука", "хуй", "хуя", "пизда", "пиздец", "ебать", "еблан","мудак", "мудила", "гандон", "долбоеб", "шлюха", "чмо","fuck", "fucking", "shit", "bitch", "asshole", "bastard", "motherfucker","cunt", "dickhead", "retard"}
+LEET = str.maketrans({"0": "o", "1": "i", "!": "i", "3": "e", "4": "a","@": "a", "5": "s", "$": "s", "7": "t"})
+RATE_LIMIT = defaultdict(deque)
+DB_LOCK = threading.Lock()
+
+_db_url = None
+
+def database_urls():
+    internal = os.environ.get("DATABASE_URL_INTERNAL_CREDENTIALS")
+    external = os.environ.get("DATABASE_URL_EXTERNAL_CREDENTIALS")
+    prefer_internal = os.environ.get("DATABASE_URL_PREFERENCE", "internal").strip().lower() == "internal"
+    ordered = [internal, external] if prefer_internal else [external, internal]
+    return [url for url in ordered if url]
+
+def connect_db():
+    global _db_url
+    if _db_url:
+        return pg.connect(_db_url, connect_timeout=5)
+    urls = database_urls()
+    if not urls:
+        raise RuntimeError("Database is not configured: set DATABASE_URL_INTERNAL_CREDENTIALS or DATABASE_URL_EXTERNAL_CREDENTIALS.")
+    error = None
+    for url in urls:
+        try:
+            con = pg.connect(url, connect_timeout=5)
+            _db_url = url
+            return con
+        except pg.OperationalError as exc:
+            error = exc
+    raise error
+
+@contextmanager
+def db_connection():
+    with DB_LOCK:
+        con = connect_db()
+        try:
+            yield con
+            con.commit()
+        except Exception:
+            con.rollback()
+            raise
+        finally:
+            con.close()
+
+def init_db():
+    with db_connection() as con, con.cursor() as cur:
+        cur.execute("""CREATE TABLE IF NOT EXISTS wishes (id BIGSERIAL PRIMARY KEY,received_at TEXT NOT NULL,name TEXT NOT NULL,wish TEXT NOT NULL,fingerprint TEXT NOT NULL UNIQUE,ip TEXT NOT NULL,user_agent TEXT)""")
+        cur.execute("CREATE INDEX IF NOT EXISTS wishes_ip ON wishes(ip)")
+        cur.execute("CREATE TABLE IF NOT EXISTS spent (fingerprint TEXT PRIMARY KEY, reason TEXT, created_at TEXT NOT NULL)")
+    migrate_from_sqlite()
+
+def migrate_from_sqlite():
+    if not os.path.exists(DB_PATH):
+        return
+    try:
+        old = sqlite3.connect(DB_PATH)
+        try:
+            wishes = old.execute("SELECT received_at, name, wish, fingerprint, ip, user_agent FROM wishes").fetchall()
+            try:
+                spent = old.execute("SELECT fingerprint, reason, created_at FROM spent").fetchall()
+            except sqlite3.OperationalError:
+                spent = []
+        finally:
+            old.close()
+    except sqlite3.Error:
+        return
+    if not wishes and not spent:
+        return
+    with db_connection() as con, con.cursor() as cur:
+        cur.execute("SELECT COUNT(*) FROM wishes")
+        if cur.fetchone()[0] == 0:
+            for row in wishes:
+                cur.execute("INSERT INTO wishes (received_at, name, wish, fingerprint, ip, user_agent) VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (fingerprint) DO NOTHING", row)
+        cur.execute("SELECT COUNT(*) FROM spent")
+        if cur.fetchone()[0] == 0:
+            for row in spent:
+                cur.execute("INSERT INTO spent (fingerprint, reason, created_at) VALUES (%s, %s, %s) ON CONFLICT DO NOTHING", row)
+
+def wish_spent(fingerprint):
+    with db_connection() as con, con.cursor() as cur:
+        cur.execute("SELECT 1 FROM wishes WHERE fingerprint = %s UNION ALL SELECT 1 FROM spent WHERE fingerprint = %s LIMIT 1", (fingerprint, fingerprint))
+        return cur.fetchone() is not None
+
+def record_spent(fingerprint, reason):
+    with db_connection() as con, con.cursor() as cur:
+        cur.execute("INSERT INTO spent (fingerprint, reason, created_at) VALUES (%s, %s, %s) ON CONFLICT DO NOTHING", (fingerprint, reason, datetime.now(timezone.utc).isoformat()))
+
+def normalize_for_check(value):
+    value = unicodedata.normalize("NFKC", value).casefold().translate(LEET)
+    return "".join(ch for ch in value if ch.isalnum())
+
+NORMALIZED_BLOCKED = {normalize_for_check(word) for word in BLOCKED_WORDS}
+
+def contains_blocked_word(value):
+    words = re.findall(r"[^\W_]+", unicodedata.normalize("NFKC", value).casefold(), flags=re.UNICODE)
+    normalized_words = [normalize_for_check(word) for word in words]
+    if any(word in NORMALIZED_BLOCKED for word in normalized_words):
+        return True
+
+    compact = normalize_for_check(value)
+    return any(word and word in compact for word in NORMALIZED_BLOCKED)
+
+def validate_letter(name, wish):
+    if not isinstance(name, str) or not isinstance(wish, str):
+        return "Please enter a valid name and message.", False
+
+    name = name.strip()
+    wish = wish.strip()
+
+    if not name or len(name) > 60:
+        return "Name must be between 1 and 60 characters.", False
+    if not wish or len(wish) > 500:
+        return "Message must be between 1 and 500 characters.", False
+
+    if not all(
+        unicodedata.category(ch)[0] in ("L", "M") or ch in " ._'’-"
+        for ch in name
+    ):
+        return "Please use a normal name or nickname without symbols or code.", False
+
+    if len(name) < 2:
+        return "Please enter a name that is at least 2 characters long.", False
+
+    if contains_blocked_word(name):
+        return "Please choose a different name.", True
+
+    suspicious_patterns = [r"<\s*/?\s*[a-z][^>]*>",r"javascript\s*:",r"data\s*:\s*text/html",r"on\w+\s*=",r"document\s*\.\s*(cookie|write)",r"window\s*\.\s*location",r"<\s*script",r"\b(eval|exec)\s*\(",r"https?://|www\."]
+    if any(re.search(pattern, wish, re.IGNORECASE) for pattern in suspicious_patterns):
+        return "Links and code are not allowed in letters.", True
+
+    if contains_blocked_word(wish):
+        return "Please remove insults or offensive language from your letter.", True
+
+    if re.search(r"(.)\1{11,}", wish, re.DOTALL):
+        return "Please remove repeated spam characters.", True
+
+    return None, False
 
 class Handler(SimpleHTTPRequestHandler):
-    extensions_map = {**SimpleHTTPRequestHandler.extensions_map,".mp4": "video/mp4",".mp3": "audio/mpeg",".webp": "image/webp",".png": "image/png"}
+    extensions_map = {**SimpleHTTPRequestHandler.extensions_map,".mp4": "video/mp4",".mp3": "audio/mpeg",".webp": "image/webp",".png": "image/png",".woff2": "font/woff2",".ttf": "font/ttf"}
+
+    def end_headers(self):
+        if not self.path.startswith("/api"): self.send_header("Cache-Control", "no-cache")
+        super().end_headers()
+
+    def send_json(self, status, payload):
+        body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.end_headers()
+        self.wfile.write(body)
+
+    def client_ip(self):
+        for header in ("CF-Connecting-IP", "X-Forwarded-For", "X-Real-IP"):
+            value = (self.headers.get(header) or "").strip()
+            if value:
+                return value.split(",")[0].strip()
+        return self.client_address[0]
+
+    def same_origin(self):
+        hosts = {(self.headers.get("Host") or "").split(":")[0].lower()}
+        forwarded_host = self.headers.get("X-Forwarded-Host")
+        if forwarded_host:
+            hosts.add(forwarded_host.split(":")[0].lower())
+        origin = self.headers.get("Origin")
+        if origin:
+            return urlparse(origin).hostname in hosts
+        referer = self.headers.get("Referer")
+        return bool(referer) and urlparse(referer).hostname in hosts
+
+    def do_GET(self):
+        parsed = urlparse(self.path)
+        if parsed.path.startswith("/.") or parsed.path in ("/letters.db", "/letters.jsonl"):
+            self.send_error(404)
+            return
+        if parsed.path == "/api/token":
+            token = secrets.token_hex(16)
+            body = json.dumps({"token": token}).encode("utf-8")
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Set-Cookie", f"{TOKEN_COOKIE}={token}; Path=/; HttpOnly; SameSite=Strict; Max-Age=3600")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+            return
+        if parsed.path == "/api/status":
+            fingerprint = parse_qs(parsed.query).get("fp", [""])[0]
+            sent = bool(re.fullmatch(r"[0-9a-f]{64}", fingerprint or "")) and wish_spent(fingerprint)
+            self.send_json(200, {"sent": sent})
+            return
+        super().do_GET()
+
+    def do_POST(self):
+        if self.path != "/api/letter":
+            self.send_json(404, {"ok": False, "message": "Not found."})
+            return
+
+        if not self.same_origin():
+            self.send_json(403, {"ok": False, "message": "This request did not come from the site."})
+            return
+        fetch_site = self.headers.get("Sec-Fetch-Site")
+        if fetch_site and fetch_site != "same-origin":
+            self.send_json(403, {"ok": False, "message": "This request did not come from the site."})
+            return
+        cookie = SimpleCookie(self.headers.get("Cookie", ""))
+        cookie_token = cookie.get(TOKEN_COOKIE)
+        header_token = self.headers.get("X-Wish-Token", "")
+        if not cookie_token or not header_token or not secrets.compare_digest(cookie_token.value, header_token):
+            self.send_json(403, {"ok": False, "message": "Session expired. Please reload the page."})
+            return
+        if "application/json" not in self.headers.get("Content-Type", ""):
+            self.send_json(415, {"ok": False, "message": "Unsupported request."})
+            return
+
+        client_ip = self.client_ip()
+        now = time.time()
+        requests = RATE_LIMIT[client_ip]
+        while requests and now - requests[0] > 60:
+            requests.popleft()
+        if len(requests) >= 5:
+            self.send_json(429, {"ok": False, "message": "Please wait a moment before sending another letter."})
+            return
+        requests.append(now)
+
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if length <= 0 or length > 16_384:
+                self.send_json(413, {"ok": False, "message": "The letter is too large."})
+                return
+            data = json.loads(self.rfile.read(length).decode("utf-8"))
+        except (ValueError, UnicodeDecodeError, json.JSONDecodeError):
+            self.send_json(400, {"ok": False, "message": "Invalid request."})
+            return
+
+        name = data.get("name") if isinstance(data, dict) else None
+        wish = data.get("wish") if isinstance(data, dict) else None
+        fingerprint = data.get("fingerprint") if isinstance(data, dict) else None
+
+        letter_ip = client_ip
+        reported_ip = data.get("ip") if isinstance(data, dict) else None
+        if letter_ip in ("127.0.0.1", "::1") and isinstance(reported_ip, str):
+            try:
+                letter_ip = str(ip_address(reported_ip.strip()))
+            except ValueError:
+                pass
+
+        if not isinstance(fingerprint, str) or not re.fullmatch(r"[0-9a-f]{64}", fingerprint):
+            self.send_json(400, {"ok": False, "message": "Could not identify this device. Please reload the page."})
+            return
+        if wish_spent(fingerprint):
+            self.send_json(409, {"ok": False, "message": "A wish from this device has already been sent."})
+            return
+
+        problem, violation = validate_letter(name, wish)
+        if problem:
+            if violation:
+                record_spent(fingerprint, problem)
+            self.send_json(400, {"ok": False, "message": problem})
+            return
+
+        entry = {"received_at": datetime.now(timezone.utc).isoformat(),"name": name.strip(),"wish": wish.strip(),"fingerprint": fingerprint,"ip": letter_ip}
+        try:
+            with db_connection() as con, con.cursor() as cur:
+                cur.execute("SELECT 1 FROM wishes WHERE fingerprint = %s", (fingerprint,))
+                if cur.fetchone():
+                    self.send_json(409, {"ok": False, "message": "A wish from this device has already been sent."})
+                    return
+                cur.execute("SELECT COUNT(*) FROM wishes WHERE ip = %s AND received_at LIKE %s", (letter_ip, f"{datetime.now(timezone.utc).year}%"))
+                if cur.fetchone()[0] >= MAX_LETTERS_PER_IP:
+                    self.send_json(429, {"ok": False, "message": "Too many letters from this network. Please try again later."})
+                    return
+                cur.execute(
+                    "INSERT INTO wishes (received_at, name, wish, fingerprint, ip, user_agent) VALUES (%s, %s, %s, %s, %s, %s)",
+                    (entry["received_at"], entry["name"], entry["wish"], fingerprint, letter_ip, self.headers.get("User-Agent", "")),
+                )
+            with open(INBOX, "a", encoding="utf-8") as inbox:
+                inbox.write(json.dumps(entry, ensure_ascii=False) + "\n")
+        except (OSError, pg.Error):
+            self.send_json(500, {"ok": False, "message": "The letter could not be saved. Please try again later."})
+            return
+
+        self.send_json(200, {"ok": True})
+
+init_db()
 
 if __name__ == "__main__":
     os.chdir(ROOT)
     with ThreadingHTTPServer((HOST, PORT), Handler) as httpd:
         print(f"Serving {ROOT} on http://{HOST}:{PORT}", flush=True)
+        print(f"Accepted letters are saved to: {INBOX} and Postgres (DATABASE_URL_* from .env)", flush=True)
         httpd.serve_forever()

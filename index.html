@@ -1,92 +1,72 @@
+<!--
+✨ CoonDev • https://dev.coonlink.com/
+
+ ▄█▄    ████▄ ████▄    ▄   ██▄   ▄███▄      ▄
+ █▀ ▀▄  █   █ █   █     █  █  █  █▀   ▀      █
+ █   ▀  █   █ █   █ ██   █ █   █ ██▄▄   █     █
+ █▄  ▄▀ ▀████ ▀████ █ █  █ █  █  █▄   ▄▀ █    █
+ ▀███▀              █  █ █ ███▀  ▀███▀    █  █
+                    █   ██                 █▐
+                                           ▐
+-->
+
 <!DOCTYPE html>
 <html lang="ru">
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>LEAVE ME ALONE</title>
+  <link rel="icon" href="https://cdn.coonlink.com/cloud/don-t-torment-me/favicon.ico" sizes="any">
   <meta property="og:type" content="website">
   <meta property="og:title" content="LEAVE ME ALONE">
   <meta property="og:description" content="Winter night, falling snow and music.">
-  <meta property="og:image" content="og-cover.jpg">
+  <meta property="og:image" content="https://cdn.coonlink.com/cloud/don-t-torment-me/og-cover.jpg">
   <meta property="og:image:width" content="1200">
   <meta property="og:image:height" content="630">
   <meta name="twitter:card" content="summary_large_image">
-  <meta name="twitter:image" content="og-cover.jpg">
-  <style>
-    * { margin: 0; padding: 0; box-sizing: border-box; }
-    html, body {width: 100%;height: 100%;overflow: hidden;background: #000}
-    #bg-video {position: fixed;inset: 0;width: 100%;height: 100%;object-fit: cover;z-index: 0}
-    .overlay {position: fixed;inset: 0;background: rgba(0, 0, 0, .35);z-index: 1;pointer-events: none}
-    #music-toggle {position: fixed;right: 1.75rem;bottom: 1.75rem;z-index: 5;width: 3.5rem;height: 3.5rem;padding: 0;border: none;background: transparent url('music-toggle.on.min.png') center / contain no-repeat;cursor: pointer;opacity: .4;transition: opacity .4s ease, transform .4s ease;filter: drop-shadow(0 .25rem .75rem rgba(0, 0, 0, .45))}
-    #music-toggle:hover {opacity: 1;transform: scale(1.08) rotate(-3deg)}
-    #music-toggle.off {background-image: url('music-toggle.off.min.png');opacity: .28}
-    #music-toggle.off:hover {opacity: .8}
-  </style>
+  <meta name="twitter:image" content="https://cdn.coonlink.com/cloud/don-t-torment-me/og-cover.jpg">
+  <link rel="stylesheet" href="styles.css">
 </head>
 <body>
-  <video id="bg-video" src="bg.mp4" autoplay muted loop playsinline></video>
+  <div id="rotate-overlay"></div>
+  <div id="loader"></div>
+  <img id="logo" src="https://cdn.coonlink.com/cloud/don-t-torment-me/logo.min.webp" alt="Leave me alone">
+  <img id="bg-poster" src="https://cdn.coonlink.com/cloud/don-t-torment-me/bg.jpg" alt="">
+  <video id="bg-video" src="https://cdn.coonlink.com/cloud/don-t-torment-me/bg-gif.mp4" poster="https://cdn.coonlink.com/cloud/don-t-torment-me/bg.jpg" autoplay muted loop playsinline preload="auto"></video>
   <div class="overlay"></div>
-  <audio id="bg-music"></audio>
-  <button id="music-toggle" class="off" title="Turn on/turn off the music" aria-label="Music"></button>
-  <script>
-    const video = document.getElementById('bg-video');
-    const music = document.getElementById('bg-music');
-    const toggleBtn = document.getElementById('music-toggle');
-    const playlist = ['1.mp3', '2.mp3', '3.mp3', '4.mp3'];
-    let trackIndex = 0;
-    
-    for (let i = playlist.length - 1; i > 0; i--) {
-      const j = Math.floor(Math.random() * (i + 1));
-      [playlist[i], playlist[j]] = [playlist[j], playlist[i]];
-    }
-    
-    async function playTrack(index) {
-      music.src = playlist[index];
-      try {
-        await music.play();
-        toggleBtn.classList.remove('off');
-        return true;
-      } catch {
-        toggleBtn.classList.add('off');
-        return false;
-      }
-    }
-    
-    playTrack(trackIndex);
-    
-    function goFullscreen() {
-      if (document.fullscreenElement || document.webkitFullscreenElement) return;
-      const el = document.documentElement;
-      if (el.requestFullscreen) {el.requestFullscreen().catch(() => {});} else if (el.webkitRequestFullscreen) {el.webkitRequestFullscreen();}
-    }
-
-    document.addEventListener('click', (e) => {
-      if (e.target.closest('#music-toggle')) return;
-      goFullscreen();
-      if (music.paused) playTrack(trackIndex);
-    });
-
-    music.addEventListener('ended', () => {
-      trackIndex = (trackIndex + 1) % playlist.length;
-      playTrack(trackIndex);
-    });
-
-    toggleBtn.addEventListener('click', () => {
-      if (music.paused) {playTrack(trackIndex);} else {
-        music.pause();
-        toggleBtn.classList.add('off');
-      }
-    });
-
-    video.addEventListener('ended', () => {
-      video.currentTime = 0;
-      video.play().catch(() => {});
-    });
-    
-    video.addEventListener('error', () => {
-      video.style.display = 'none';
-      document.body.style.background = 'radial-gradient(circle at 50% 40%, #223, #000)';
-    });
-  </script>
+  <div id="postcard" aria-hidden="true">
+    <img class="postcard-half left" src="https://cdn.coonlink.com/cloud/don-t-torment-me/postcard_man_final.min.webp" alt="" draggable="false">
+    <img class="postcard-half right" src="https://cdn.coonlink.com/cloud/don-t-torment-me/postcard_elf_girl_final.min.webp" alt="" draggable="false">
+  </div>
+  <button id="envelope" title="Write a letter to Santa Claus" aria-label="Write a letter to Santa Claus">
+    <img src="https://cdn.coonlink.com/cloud/don-t-torment-me/envelope.min.webp" alt="" draggable="false">
+  </button>
+  <canvas id="envelope-canvas" hidden></canvas>
+  <video id="envelope-video" playsinline preload="auto" muted>
+    <source src="https://cdn.coonlink.com/cloud/don-t-torment-me/envelope-open.mp4" type="video/mp4">
+    <source src="https://cdn.coonlink.com/cloud/don-t-torment-me/envelope-open.webm" type="video/webm">
+  </video>
+  <div id="letter-stage" hidden>
+    <video id="paper-video" playsinline preload="auto" muted>
+      <source src="https://cdn.coonlink.com/cloud/don-t-torment-me/paper-opening.webm" type="video/webm">
+    </video>
+    <video id="sent-video" playsinline preload="auto" muted hidden></video>
+  </div>
+  <div id="letter-paper" hidden>
+    <form id="letter-form">
+      <h2>Santa Claus</h2>
+      <label>From whom
+        <input name="name" required maxlength="60" placeholder="Your Name" autocomplete="off">
+      </label>
+      <label>What to ask
+        <textarea name="wish" required maxlength="500" placeholder="Your wish..."></textarea>
+      </label>
+      <div class="letter-actions">
+        <button type="submit">Send a letter</button>
+      </div>
+    </form>
+  </div>
+  <div id="toast" role="status">A letter to Santa Claus has been sent</div>
+  <script src="min.js"></script>
 </body>
 </html>

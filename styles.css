@@ -1,0 +1,73 @@
+ /*
+✨ CoonDev • https://dev.coonlink.com/
+
+ ▄█▄    ████▄ ████▄    ▄   ██▄   ▄███▄      ▄
+ █▀ ▀▄  █   █ █   █     █  █  █  █▀   ▀      █
+ █   ▀  █   █ █   █ ██   █ █   █ ██▄▄   █     █
+ █▄  ▄▀ ▀████ ▀████ █ █  █ █  █  █▄   ▄▀ █    █
+ ▀███▀              █  █ █ ███▀  ▀███▀    █  █
+                    █   ██                 █▐
+                                           ▐
+*/
+ 
+    @font-face {font-family: 'Shift'; src: url('https://cdn.coonlink.com/cloud/don-t-torment-me/shift.woff2') format('woff2'), url('https://cdn.coonlink.com/cloud/don-t-torment-me/shift.ttf') format('truetype'); font-display: swap}
+    * { margin: 0; padding: 0; box-sizing: border-box; }
+    html, body {width: 100%;height: 100%;overflow: hidden;background: radial-gradient(ellipse at 50% 45%, #3A2116 0%, #24130C 45%, #100704 80%, #080302 100%);background-attachment: fixed}
+    body::before {content: '';position: fixed;inset: 0;pointer-events: none;background: radial-gradient(circle at 50% 40%, rgba(180, 112, 62, .12), transparent 65%)}
+    #logo {position: fixed;top: 1.25rem;left: 50%;translate: -50% 0;z-index: 4;width: clamp(12rem, 26vw, 24rem);height: auto;pointer-events: none}
+    #bg-poster, #bg-video {position: fixed;inset: 0;width: 100%;height: 100%;object-fit: cover;z-index: 1}
+    #bg-poster {transition: opacity .8s ease;pointer-events: none}
+    .overlay {position: fixed;inset: 0;background: rgba(0, 0, 0, .35);z-index: 2;pointer-events: none}
+    #postcard {position: fixed;inset: 0;z-index: 3;pointer-events: none;overflow: hidden}
+    .postcard-half {position: absolute;top: 50%;translate: 0 calc(-56% - 4vh);height: min(90vh, 60vw);width: auto;transform-origin: 50% 0;will-change: transform;pointer-events: auto;cursor: grab;touch-action: none;user-select: none;-webkit-user-drag: none}
+    .postcard-half.dragging {cursor: grabbing}
+    .postcard-half.left {right: calc(50% + 1vh)}
+    .postcard-half.right {left: calc(50% + 1vh)}
+    @media (orientation: portrait) {.postcard-half {height: min(80vh, 44vw)}}
+    #envelope {position: fixed;left: 50%;bottom: 1.5rem;translate: -50% 0;z-index: 6;width: 6rem;padding: 0;border: none;background: none;cursor: pointer;opacity: .8;transition: opacity .4s ease, transform .4s ease}
+    #envelope:hover {opacity: 1;transform: translateY(-.2rem)}
+    #envelope.gone {opacity: 0;pointer-events: none}
+    #envelope img {display: block;width: 100%;height: auto;filter: drop-shadow(0 .25rem .75rem rgba(0, 0, 0, .45));animation: envelope-bob 3.2s ease-in-out infinite}
+    @keyframes envelope-bob {0%, 100% {transform: translateY(0)} 50% {transform: translateY(-.4rem)}}
+    #envelope-video {position: fixed;left: 0;bottom: 0;width: 2px;height: 2px;opacity: 0;pointer-events: none}
+    #envelope-canvas {position: fixed;left: 50%;bottom: 1.5rem;translate: -50% 0;z-index: 7;width: 6rem;aspect-ratio: 3 / 4;cursor: pointer;animation: stage-in .45s ease both}
+    #envelope-canvas[hidden] {display: none}
+    #envelope.opening img {display: none}
+    #letter-stage {position: fixed;inset: 0;z-index: 20;display: grid;place-items: center;background: radial-gradient(ellipse at 50% 45%, #3A2116 0%, #24130C 45%, #100704 80%, #080302 100%);background-attachment: fixed;animation: stage-in .5s ease both}
+    #letter-stage::before {content: '';position: absolute;inset: 0;pointer-events: none;background: radial-gradient(circle at 50% 40%, rgba(180, 112, 62, .12), transparent 65%)}
+    @keyframes stage-in {from {opacity: 0} to {opacity: 1}}
+    #letter-stage[hidden] {display: none}
+    #paper-video {position: relative;z-index: 1;height: min(85vh, 52rem);aspect-ratio: 3 / 4;max-width: 92vw;mix-blend-mode: screen;transition: opacity .35s ease, transform .35s ease}
+    #paper-video.fade-out {opacity: 0;transform: scale(1.04)}
+    #sent-video {position: fixed;inset: 0;z-index: 2;width: 100vw;height: 100vh;height: 100dvh;object-fit: cover;opacity: 0;transition: opacity .65s ease}
+    #sent-video.result-visible {opacity: 1}
+    #sent-video[hidden] {display: none}
+    #letter-paper {position: fixed;left: 50%;top: 50%;translate: -50% -50%;z-index: 21;height: min(85vh, 52rem);aspect-ratio: 640 / 824;background: url('https://cdn.coonlink.com/cloud/don-t-torment-me/paper.min.webp') center / contain no-repeat;animation: paper-in .7s ease both}
+    #letter-form.melting {opacity: 0;filter: blur(.35rem);transform: scale(.97);transition: opacity .7s ease, filter .7s ease, transform .7s ease}
+    @keyframes paper-in {from {opacity: 0;transform: translateY(1rem) scale(.97)} to {opacity: 1;transform: none}}
+    #letter-paper[hidden] {display: none}
+    #letter-form {position: absolute;inset: 16% 15% 20%;display: flex;flex-direction: column;gap: .8rem;color: #4a3423;font-family: 'Shift', Georgia, 'Times New Roman', serif}
+    #letter-form h2 {font-size: clamp(1rem, 2.4vh, 1.5rem);font-weight: 600;text-align: center;letter-spacing: .08em;color: #5a4130}
+    #letter-form label {display: block;font-size: clamp(.7rem, 1.7vh, .95rem);opacity: .9}
+    #letter-form input, #letter-form textarea {display: block;width: 100%;margin-top: .25rem;padding: .3rem .2rem;border: none;border-bottom: 1px solid rgba(90, 60, 30, .35);background: transparent;color: #3f2d1e;font: inherit;font-size: clamp(.8rem, 1.9vh, 1.05rem);outline: none}
+    #letter-form input:focus, #letter-form textarea:focus {border-color: rgba(90, 60, 30, .7)}
+    #letter-form textarea {min-height: 34.7vh;resize: none;line-height: 1.6;background: repeating-linear-gradient(to bottom, transparent 0, transparent calc(1.6em - 1px), rgba(90, 60, 30, .22) calc(1.6em - 1px), rgba(90, 60, 30, .22) 1.6em)}
+    #letter-form input::placeholder, #letter-form textarea::placeholder {color: rgba(74, 52, 35, .45)}
+    .letter-actions {display: flex;justify-content: center;margin-top: auto}
+    .letter-actions button {padding: .55rem 1.5rem;border: 1px solid rgba(90, 60, 30, .5);border-radius: 999px;background: rgba(90, 60, 30, .12);color: #4a3423;font: inherit;font-size: clamp(.75rem, 1.7vh, .95rem);cursor: pointer}
+    .letter-actions button:hover {background: rgba(90, 60, 30, .25)}
+    #toast {position: fixed;top: 2rem;left: 50%;translate: -50% 0;z-index: 21;padding: .8rem 1.4rem;border: 1px solid rgba(220, 235, 255, .3);border-radius: 999px;background: rgba(15, 25, 45, .85);color: #eaf2ff;font-family: system-ui, sans-serif;font-size: .95rem;backdrop-filter: blur(.5rem);opacity: 0;transition: opacity .8s ease;pointer-events: none}
+    #toast.show {opacity: 1}
+    #toast.error {border-color: rgba(255, 150, 150, .45);background: rgba(55, 18, 22, .92)}
+    @media (max-width: 700px) {html, body {min-height: 100%;min-height: 100dvh;overflow: hidden;overscroll-behavior: none}#logo {top: max(.8rem, env(safe-area-inset-top));width: clamp(9rem, 42vw, 15rem)}.postcard-half {top: 48%;height: clamp(11.875rem, 34svh, 19.375rem);max-height: 42vh;touch-action: none}.postcard-half.left { right: calc(50% + .125rem); }.postcard-half.right { left: calc(50% + .125rem); }#envelope {bottom: max(1.1rem, env(safe-area-inset-bottom));width: clamp(4.5rem, 19vw, 5.5rem)}#envelope-canvas {bottom: max(1.1rem, env(safe-area-inset-bottom));width: clamp(4.5rem, 19vw, 5.5rem)}#letter-stage {padding:max(.5rem, env(safe-area-inset-top))max(.5rem, env(safe-area-inset-right))max(.5rem, env(safe-area-inset-bottom))max(.5rem, env(safe-area-inset-left))}#paper-video {width: min(92vw, 62svh);height: auto;max-height: 82svh;object-fit: contain}#letter-paper {width: min(92vw, 62svh);height: auto;max-height: 84svh;aspect-ratio: 640 / 824;background-size: 100% 100%}#letter-form {inset: 14% 12% 13%;gap: clamp(.35rem, 1.2svh, .65rem)}#letter-form h2 {font-size: clamp(.95rem, 4vw, 1.25rem);letter-spacing: .05em}#letter-form label {font-size: clamp(.72rem, 3vw, .9rem)}#letter-form input,#letter-form textarea {margin-top: .2rem;padding: .25rem .1rem;font-size: 1rem}#letter-form textarea {min-height: 0;flex: 1 1 auto;line-height: 1.45;background: repeating-linear-gradient(to bottom,transparent 0,transparent calc(1.45em - .063rem),rgba(90, 60, 30, .22) calc(1.45em - .063rem),rgba(90, 60, 30, .22) 1.45em)}.letter-actions {padding-bottom: .15rem;}.letter-actions button {min-height: 2.6rem;padding: .55rem 1.25rem;font-size: .9rem}#toast {top: max(1rem, env(safe-area-inset-top));width: max-content;max-width: calc(100vw - 2rem);padding: .7rem 1rem;text-align: center;white-space: normal;font-size: .85rem}}
+    @media (max-width: 380px) {.postcard-half {height: clamp(10.625rem, 31svh, 15.625rem);}#letter-paper {width: 94vw;max-height: 82svh}#letter-form {inset: 13% 11% 12%}}
+    @media (max-width: 900px) and (orientation: landscape) {#logo {top: max(.45rem, env(safe-area-inset-top));width: clamp(8rem, 23vw, 12rem)}.postcard-half {height: min(68svh, 20.625rem)}#envelope,#envelope-canvas {bottom: max(.5rem, env(safe-area-inset-bottom));width: 4rem}#letter-paper {height: 88svh;width: auto;max-width: 90vw}#paper-video {height: 88svh;width: auto;max-width: 90vw}#letter-form {inset: 12% 13% 11%;gap: .35rem}#letter-form textarea {min-height: 0;flex: 1 1 auto}}
+    @media (hover: none) and (pointer: coarse) {#envelope {-webkit-tap-highlight-color: transparent;opacity: .95}}
+    #rotate-overlay{display:none;position:fixed;inset:0;z-index:99999;background:#000 url(https://cdn.coonlink.com/cloud/don-t-torment-me/rotate-smartphone.jpg) center/contain no-repeat}
+    @media (max-width:1299px){#rotate-overlay{display:block}}
+    #letter-stage #sent-video { position: fixed !important; inset: 0 !important; width: 100vw !important; height: 100vh !important; height: 100dvh !important; max-width: none !important; max-height: none !important; object-fit: cover !important; }
+    #letter-stage #paper-video { mix-blend-mode: screen; }
+    #loader{position:fixed;inset:0;z-index:99998;display:grid;place-items:center;background:#100704;transition:opacity .6s ease}
+    #loader.done{opacity:0;pointer-events:none}
+    #loader::after{content:'';width:2.5rem;height:2.5rem;border:2px solid rgba(255,255,255,.2);border-top-color:#d8a066;border-radius:50%;animation:spin 1s linear infinite}
+    @keyframes spin{to{rotate:360deg}}
