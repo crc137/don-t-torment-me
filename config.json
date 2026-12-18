@@ -27,7 +27,8 @@
     "font": "shift.ttf",
     "logo": "logo.s.png",
     "frame": "frame.png",
-    "donation_video": "letter-sent-to-santa-donation.webm"
+    "donation_video": "letter-sent-to-santa-donation.webm",
+    "alert_sound": "sound_of_a_piece_of.wav"
   },
   "services": {
     "site_url": "http://localhost:3000",
