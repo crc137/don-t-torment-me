@@ -12,6 +12,7 @@ import threading
 import time
 import urllib.error
 import urllib.request
+from array import array
 from collections import deque
 from datetime import datetime
 from urllib.parse import urlencode
@@ -60,6 +61,7 @@ WEATHER_URL = SERVICES.get("weather", "https://api.open-meteo.com/v1/forecast")
 RTMP_URL = SERVICES.get("rtmp", "rtmp://a.rtmp.youtube.com/live2/")
 SITE_URL = SERVICES.get("site_url", "http://localhost:3000")
 DONATION_URL = asset_url("donation_video", "letter-sent-to-santa-donation.webm")
+ALERT_SOUND_URL = asset_url("alert_sound", "sound_of_a_piece_of.wav")
 
 def fetch_json(url, timeout=15):
     with urllib.request.urlopen(url, timeout=timeout) as response:
@@ -182,13 +184,65 @@ class MusicLibrary:
                 return self.path(name)
         return None
 
+class AlertSound:
+    """Mixes a short wav into the music stream when an alert starts."""
+
+    def __init__(self, path):
+        self.samples = self.decode(path)
+        self.lock = threading.Lock()
+        self.pending = deque()
+
+    @staticmethod
+    def decode(path):
+        try:
+            result = subprocess.run(
+                ["ffmpeg", "-v", "error", "-i", path, "-f", "s16le", "-acodec", "pcm_s16le", "-ar", str(SAMPLE_RATE), "-ac", str(CHANNELS), "-"],
+                capture_output=True, timeout=60,
+            )
+        except (OSError, subprocess.SubprocessError) as exc:
+            log(f"alert sound: {exc}")
+            return None
+        if result.returncode != 0:
+            log("alert sound: could not decode")
+            return None
+        samples = array("h")
+        samples.frombytes(result.stdout)
+        if sys.byteorder == "big":
+            samples.byteswap()
+        return samples
+
+    def trigger(self):
+        if self.samples:
+            with self.lock:
+                self.pending.append(0)
+
+    def mix(self, chunk):
+        with self.lock:
+            if not self.pending:
+                return chunk
+            offsets = list(self.pending)
+            self.pending.clear()
+        length = len(chunk)
+        keep = []
+        for offset in offsets:
+            for index, value in enumerate(self.samples[offset:offset + length]):
+                mixed = chunk[index] + value
+                chunk[index] = 32767 if mixed > 32767 else (-32768 if mixed < -32768 else mixed)
+            if offset + length < len(self.samples):
+                keep.append(offset + length)
+        with self.lock:
+            self.pending.extend(keep)
+        return chunk
+
+
 class Overlay:
-    def __init__(self, directory, font_path, logo_path, frame_path, donation_path=None, alert_seconds=6, width=1920, height=1080, lat=None, lon=None, city="", video_url="", day_one=None, timezone=None):
+    def __init__(self, directory, font_path, logo_path, frame_path, donation_path=None, alert_seconds=6, sound=None, width=1920, height=1080, lat=None, lon=None, city="", video_url="", day_one=None, timezone=None):
         self.font_path = font_path
         self.logo_path = logo_path
         self.frame_path = frame_path
         self.donation_path = donation_path
         self.alert_seconds = alert_seconds
+        self.sound = sound
         self.alert_lock = threading.Lock()
         self.alerts = deque()
         self.active_alert = None
@@ -345,6 +399,8 @@ class Overlay:
                 self.active_alert = None
             if self.active_alert is None and self.alerts:
                 self.active_alert = (self.alerts.popleft(), now)
+                if self.sound:
+                    self.sound.trigger()
             return self.active_alert
 
     @staticmethod
@@ -550,7 +606,6 @@ class Overlay:
             time.sleep(600)
 
 class Donations:
-    """Polls the site API for new letters and feeds them to the overlay as alerts."""
 
     def __init__(self, url, cursor_path, overlay, poll=5):
         self.url = url
@@ -656,14 +711,16 @@ def main():
     overlay = None
     logo_path = None
     frame_path = None
+    sound = None
     if not args.no_overlay:
         try:
             font_path = download(FONT_URL, os.path.join(cache_dir, "shift.ttf"))
             logo_path = download(LOGO_URL, os.path.join(cache_dir, "logo.s.png"))
             frame_path = download(FRAME_URL, os.path.join(cache_dir, "frame.png"))
             donation_path = download(DONATION_URL, os.path.join(cache_dir, "donation.webm"))
+            sound = AlertSound(download(ALERT_SOUND_URL, os.path.join(cache_dir, "alert.wav")))
             width, height = probe_size(bg_path)
-            overlay = Overlay(os.path.join(cache_dir, "overlay"), font_path, logo_path, frame_path, donation_path=donation_path, alert_seconds=args.alert_seconds, width=width, height=height, lat=args.lat, lon=args.lon, city=args.city, video_url=args.youtube_video, day_one=day_one, timezone=tz)
+            overlay = Overlay(os.path.join(cache_dir, "overlay"), font_path, logo_path, frame_path, donation_path=donation_path, alert_seconds=args.alert_seconds, sound=sound, width=width, height=height, lat=args.lat, lon=args.lon, city=args.city, video_url=args.youtube_video, day_one=day_one, timezone=tz)
             overlay.start()
         except (urllib.error.URLError, OSError) as exc:
             overlay = None
@@ -723,7 +780,12 @@ def main():
                     chunk = decoder.stdout.read(CHUNK)
                     if not chunk:
                         break
-                    process.stdin.write(chunk)
+                    if sound:
+                        samples = array("h")
+                        samples.frombytes(chunk)
+                        process.stdin.write(sound.mix(samples).tobytes())
+                    else:
+                        process.stdin.write(chunk)
                     process.stdin.flush()
                 log(f"played {os.path.basename(track)}")
             except (BrokenPipeError, ValueError):
