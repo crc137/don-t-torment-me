@@ -87,7 +87,6 @@ def probe_size(path):
     except (OSError, ValueError, subprocess.SubprocessError):
         return 1280, 720
 
-
 def probe_duration(path):
     try:
         result = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "csv=p=0", path], capture_output=True, text=True, timeout=30)
@@ -264,7 +263,6 @@ class AudioMix:
             self.clips.extend(keep)
         return chunk
 
-
 class TextToSpeech:
 
     def __init__(self, base_url, directory, timeout=15):
@@ -305,7 +303,6 @@ class TextToSpeech:
             return None
         log("tts: timed out, alert goes without voice")
         return None
-
 
 class Overlay:
     def __init__(self, directory, font_path, logo_path, frame_path, donation_path=None, alert_seconds=6, sound=None, width=1920, height=1080, lat=None, lon=None, city="", video_url="", day_one=None, timezone=None):
