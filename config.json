@@ -1,2 +1,37 @@
 {
+  "cdn": "https://cdn.coonlink.com/cloud/don-t-torment-me/",
+  "site": {
+    "logo": "logo.min.webp",
+    "bg_poster": "bg.jpg",
+    "bg_video": "bg-gif.mp4",
+    "postcard_man": "postcard_man_final.min.webp",
+    "postcard_elf": "postcard_elf_girl_final.min.webp",
+    "envelope": "envelope.min.webp",
+    "envelope_open_mp4": "envelope-open.mp4",
+    "envelope_open_webm": "envelope-open.webm",
+    "paper_open": "paper-opening.webm",
+    "paper_close": "paper-closing.webm",
+    "paper_close_mp4": "paper-closing.mp4",
+    "paper": "paper.min.webp",
+    "sent_ok": "letter-sent-successfully.mp4",
+    "sent_fail": "letter-sent-unsuccessful.mp4",
+    "font_woff2": "shift.woff2",
+    "font_ttf": "shift.ttf",
+    "rotate": "rotate-smartphone.jpg",
+    "og_cover": "og-cover.jpg",
+    "favicon": "favicon.ico"
+  },
+  "stream": {
+    "bg_video": "bg.mp4",
+    "music_list": "music_list.json",
+    "font": "shift.ttf",
+    "logo": "logo.s.png",
+    "frame": "frame.png"
+  },
+  "services": {
+    "stream_url": "https://www.youtube.com/watch?v=GYcBnGi67CQ",
+    "ip_info": "https://ipv4-check-perf.radar.cloudflare.com/",
+    "weather": "https://api.open-meteo.com/v1/forecast",
+    "rtmp": "rtmp://a.rtmp.youtube.com/live2/"
+  }
 }
