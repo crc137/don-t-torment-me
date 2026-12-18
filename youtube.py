@@ -94,7 +94,6 @@ def probe_duration(path):
     except (OSError, ValueError, subprocess.SubprocessError):
         return 0
 
-
 def parse_music_list(data):
     if isinstance(data, dict):
         data = data.get("tracks") or data.get("files") or data.get("music") or []
@@ -206,10 +205,7 @@ class AudioMix:
         if not path:
             return None
         try:
-            result = subprocess.run(
-                ["ffmpeg", "-v", "error", "-i", path, "-f", "s16le", "-acodec", "pcm_s16le", "-ar", str(SAMPLE_RATE), "-ac", str(CHANNELS), "-"],
-                capture_output=True, timeout=60,
-            )
+            result = subprocess.run(["ffmpeg", "-v", "error", "-i", path, "-f", "s16le", "-acodec", "pcm_s16le", "-ar", str(SAMPLE_RATE), "-ac", str(CHANNELS), "-"],capture_output=True, timeout=60)
         except (OSError, subprocess.SubprocessError) as exc:
             log(f"audio: {exc}")
             return None

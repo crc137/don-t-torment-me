@@ -30,12 +30,26 @@
     "donation_video": "letter-sent-to-santa-donation.webm",
     "alert_sound": "sound_of_a_piece_of.wav"
   },
+  "turnstile": {
+    "script": "https://challenges.cloudflare.com/turnstile/v0/api.js",
+    "sitekey": "0x4AAAAAAG1-OI1S5pMOd-59"
+  },
+  "sumup": {
+    "sdk": "https://gateway.sumup.com/gateway/ecom/card/v2/sdk.js"
+  },
+  "payment": {
+    "price": 1.5,
+    "busy_after": 3,
+    "window_minutes": 10
+  },
   "services": {
     "site_url": "http://localhost:3000",
     "stream_url": "https://www.youtube.com/watch?v=GYcBnGi67CQ",
     "ip_info": "https://ipv4-check-perf.radar.cloudflare.com/",
     "weather": "https://api.open-meteo.com/v1/forecast",
     "rtmp": "rtmp://a.rtmp.youtube.com/live2/",
-    "tts": "https://ttsai.coonlink.com"
+    "tts": "https://ttsai.coonlink.com",
+    "turnstile_verify": "https://challenges.cloudflare.com/turnstile/v0/siteverify",
+    "sumup_api": "https://api.sumup.com/v0.1"
   }
 }

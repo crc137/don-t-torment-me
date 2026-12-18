@@ -8,13 +8,15 @@ import sqlite3
 import threading
 import time
 import unicodedata
+import urllib.error
+import urllib.request
 from collections import Counter, defaultdict, deque
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from http.cookies import SimpleCookie
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from ipaddress import ip_address
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urlencode, urlparse
 
 try:
     import psycopg as pg
@@ -37,19 +39,23 @@ def load_config(path):
         return {}
 
 CONFIG = load_config(CONFIG_PATH)
+PAYMENT = CONFIG.get("payment") or {}
+PAYMENT_PRICE = float(PAYMENT.get("price", 1.5))
+BUSY_AFTER = int(PAYMENT.get("busy_after", 3))
+LOAD_WINDOW = int(PAYMENT.get("window_minutes", 10))
 
 def config_tokens(config):
     cdn = config.get("cdn", "")
     tokens = {"cdn": cdn}
-    def collect(prefix, values):
+    def collect(prefix, values, resolve):
         for key, value in values.items():
             if isinstance(value, dict):
-                collect(f"{prefix}{key}.", value)
+                collect(f"{prefix}{key}.", value, resolve)
             elif isinstance(value, str):
-                tokens[f"{prefix}{key}"] = value if "://" in value else cdn + value
+                tokens[f"{prefix}{key}"] = (value if "://" in value else cdn + value) if resolve else value
     for section, values in config.items():
         if isinstance(values, dict):
-            collect(f"{section}.", values)
+            collect(f"{section}.", values, section == "site")
     return tokens
 
 TOKENS = config_tokens(CONFIG)
@@ -58,6 +64,46 @@ def render_tokens(text):
     for token, value in TOKENS.items():
         text = text.replace("{{" + token + "}}", value)
     return text
+
+TURNSTILE_VERIFY_URL = (CONFIG.get("services") or {}).get("turnstile_verify", "https://challenges.cloudflare.com/turnstile/v0/siteverify")
+SUMUP_API = (CONFIG.get("services") or {}).get("sumup_api", "https://api.sumup.com/v0.1")
+
+def sumup_request(method, path, payload=None):
+    request = urllib.request.Request(SUMUP_API + path,data=json.dumps(payload).encode("utf-8") if payload is not None else None,method=method,headers={"Authorization": f"Bearer {os.environ.get('SUMUP_API_KEY', '')}", "Content-Type": "application/json"})
+    with urllib.request.urlopen(request, timeout=15) as response:
+        body = response.read().decode("utf-8")
+    return json.loads(body) if body else {}
+
+def paid_checkout(checkout_id):
+    if not isinstance(checkout_id, str) or not re.fullmatch(r"[A-Za-z0-9-]{6,64}", checkout_id):
+        return None
+    try:
+        checkout = sumup_request("GET", "/checkouts/" + checkout_id)
+    except (urllib.error.URLError, OSError, ValueError):
+        return None
+    if checkout.get("status") != "PAID":
+        return None
+    if checkout.get("merchant_code") and checkout["merchant_code"] != os.environ.get("SUMUP_MERCHANT_CODE", ""):
+        return None
+    try:
+        if float(checkout.get("amount") or 0) + 1e-9 < PAYMENT_PRICE:
+            return None
+    except (TypeError, ValueError):
+        return None
+    return checkout
+
+def verify_turnstile(token, client_ip):
+    secret = os.environ.get("TURNSTILE_SECRET", "")
+    if not secret:
+        return True
+    if not isinstance(token, str) or not token:
+        return False
+    body = urlencode({"secret": secret, "response": token, "remoteip": client_ip}).encode("utf-8")
+    try:
+        with urllib.request.urlopen(TURNSTILE_VERIFY_URL, data=body, timeout=10) as response:
+            return bool(json.loads(response.read().decode("utf-8")).get("success"))
+    except (urllib.error.URLError, OSError, ValueError):
+        return False
 
 def load_env(path):
     try:
@@ -128,6 +174,9 @@ def init_db():
         cur.execute("""CREATE TABLE IF NOT EXISTS wishes (id BIGSERIAL PRIMARY KEY,received_at TEXT NOT NULL,name TEXT NOT NULL,wish TEXT NOT NULL,fingerprint TEXT NOT NULL UNIQUE,ip TEXT NOT NULL,user_agent TEXT)""")
         cur.execute("CREATE INDEX IF NOT EXISTS wishes_ip ON wishes(ip)")
         cur.execute("CREATE TABLE IF NOT EXISTS spent (fingerprint TEXT PRIMARY KEY, reason TEXT, created_at TEXT NOT NULL)")
+        cur.execute("ALTER TABLE wishes ADD COLUMN IF NOT EXISTS tier TEXT NOT NULL DEFAULT 'free'")
+        cur.execute("ALTER TABLE wishes ADD COLUMN IF NOT EXISTS checkout_ref TEXT")
+        cur.execute("ALTER TABLE wishes DROP CONSTRAINT IF EXISTS wishes_fingerprint_key")
     migrate_from_sqlite()
 
 def migrate_from_sqlite():
@@ -151,7 +200,7 @@ def migrate_from_sqlite():
         cur.execute("SELECT COUNT(*) FROM wishes")
         if cur.fetchone()[0] == 0:
             for row in wishes:
-                cur.execute("INSERT INTO wishes (received_at, name, wish, fingerprint, ip, user_agent) VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT (fingerprint) DO NOTHING", row)
+                cur.execute("INSERT INTO wishes (received_at, name, wish, fingerprint, ip, user_agent) VALUES (%s, %s, %s, %s, %s, %s) ON CONFLICT DO NOTHING", row)
         cur.execute("SELECT COUNT(*) FROM spent")
         if cur.fetchone()[0] == 0:
             for row in spent:
@@ -343,12 +392,64 @@ class Handler(SimpleHTTPRequestHandler):
                 last = cur.fetchone()[0]
             self.send_json(200, {"items": items, "last": last})
             return
+        if parsed.path == "/api/load":
+            since = (datetime.now(timezone.utc) - timedelta(minutes=LOAD_WINDOW)).isoformat()
+            with db_connection() as con, con.cursor() as cur:
+                cur.execute("SELECT COUNT(*) FROM wishes WHERE received_at > %s", (since,))
+                waiting = cur.fetchone()[0]
+            self.send_json(200, {"busy": waiting >= BUSY_AFTER, "waiting": waiting, "price": PAYMENT_PRICE})
+            return
+        if parsed.path == "/api/checkout":
+            checkout_id = parse_qs(parsed.query).get("id", [""])[0]
+            if not re.fullmatch(r"[A-Za-z0-9-]{6,64}", checkout_id or ""):
+                self.send_json(400, {"ok": False, "message": "Invalid checkout id."})
+                return
+            try:
+                checkout = sumup_request("GET", "/checkouts/" + checkout_id)
+            except (urllib.error.URLError, OSError, ValueError):
+                self.send_json(502, {"ok": False, "message": "Payment provider is unavailable."})
+                return
+            if checkout.get("merchant_code") and checkout["merchant_code"] != os.environ.get("SUMUP_MERCHANT_CODE", ""):
+                self.send_json(403, {"ok": False, "message": "Unknown checkout."})
+                return
+            self.send_json(200, {"status": checkout.get("status", "PENDING"), "transaction": checkout.get("transaction_code") or checkout.get("transaction_id")})
+            return
         path = self.templated_path()
         if path and self.send_templated(path):
             return
         super().do_GET()
 
+    def create_checkout(self):
+        if not self.same_origin():
+            self.send_json(403, {"ok": False, "message": "This request did not come from the site."})
+            return
+        merchant = os.environ.get("SUMUP_MERCHANT_CODE", "")
+        if not os.environ.get("SUMUP_API_KEY") or not merchant:
+            self.send_json(503, {"ok": False, "message": "Payments are not configured."})
+            return
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            data = json.loads(self.rfile.read(length).decode("utf-8")) if 0 < length <= 4096 else {}
+        except (ValueError, UnicodeDecodeError, json.JSONDecodeError):
+            data = {}
+        try:
+            amount = round(float(data.get("amount", 0)), 2)
+        except (TypeError, ValueError):
+            amount = 0
+        if not 0.5 <= amount <= 100:
+            self.send_json(400, {"ok": False, "message": "Invalid amount."})
+            return
+        try:
+            checkout = sumup_request("POST", "/checkouts", {"amount": amount,"checkout_reference": f"WISH-{secrets.token_hex(8)}","currency": "EUR","merchant_code": merchant,"description": str(data.get("description") or "Santa letter")[:120]})
+        except (urllib.error.URLError, OSError, ValueError):
+            self.send_json(502, {"ok": False, "message": "Payment provider is unavailable."})
+            return
+        self.send_json(200, {"ok": True, "id": checkout.get("id")})
+
     def do_POST(self):
+        if self.path == "/api/checkout":
+            self.create_checkout()
+            return
         if self.path != "/api/letter":
             self.send_json(404, {"ok": False, "message": "Not found."})
             return
@@ -405,8 +506,17 @@ class Handler(SimpleHTTPRequestHandler):
         if not isinstance(fingerprint, str) or not re.fullmatch(r"[0-9a-f]{64}", fingerprint):
             self.send_json(400, {"ok": False, "message": "Could not identify this device. Please reload the page."})
             return
-        if wish_spent(fingerprint):
+        checkout_id = data.get("checkout") if isinstance(data, dict) else None
+        paid = paid_checkout(checkout_id) if checkout_id else None
+        if checkout_id and not paid:
+            self.send_json(400, {"ok": False, "retry": True, "message": "Payment was not completed. Please try again."})
+            return
+        if not paid and wish_spent(fingerprint):
             self.send_json(409, {"ok": False, "message": "A wish from this device has already been sent."})
+            return
+        captcha = data.get("captcha") if isinstance(data, dict) else None
+        if not verify_turnstile(captcha, letter_ip):
+            self.send_json(400, {"ok": False, "retry": True, "message": "Please complete the check and try again."})
             return
 
         problem, violation = validate_letter(name, wish)
@@ -419,17 +529,18 @@ class Handler(SimpleHTTPRequestHandler):
         entry = {"received_at": datetime.now(timezone.utc).isoformat(),"name": name.strip(),"wish": wish.strip(),"fingerprint": fingerprint,"ip": letter_ip}
         try:
             with db_connection() as con, con.cursor() as cur:
-                cur.execute("SELECT 1 FROM wishes WHERE fingerprint = %s", (fingerprint,))
-                if cur.fetchone():
-                    self.send_json(409, {"ok": False, "message": "A wish from this device has already been sent."})
-                    return
-                cur.execute("SELECT COUNT(*) FROM wishes WHERE ip = %s AND received_at LIKE %s", (letter_ip, f"{datetime.now(timezone.utc).year}%"))
-                if cur.fetchone()[0] >= MAX_LETTERS_PER_IP:
-                    self.send_json(429, {"ok": False, "message": "Too many letters from this network. Please try again later."})
-                    return
+                if not paid:
+                    cur.execute("SELECT 1 FROM wishes WHERE fingerprint = %s", (fingerprint,))
+                    if cur.fetchone():
+                        self.send_json(409, {"ok": False, "message": "A wish from this device has already been sent."})
+                        return
+                    cur.execute("SELECT COUNT(*) FROM wishes WHERE ip = %s AND received_at LIKE %s", (letter_ip, f"{datetime.now(timezone.utc).year}%"))
+                    if cur.fetchone()[0] >= MAX_LETTERS_PER_IP:
+                        self.send_json(429, {"ok": False, "message": "Too many letters from this network. Please try again later."})
+                        return
                 cur.execute(
-                    "INSERT INTO wishes (received_at, name, wish, fingerprint, ip, user_agent) VALUES (%s, %s, %s, %s, %s, %s)",
-                    (entry["received_at"], entry["name"], entry["wish"], fingerprint, letter_ip, self.headers.get("User-Agent", "")),
+                    "INSERT INTO wishes (received_at, name, wish, fingerprint, ip, user_agent, tier, checkout_ref) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
+                    (entry["received_at"], entry["name"], entry["wish"], fingerprint, letter_ip, self.headers.get("User-Agent", ""), "paid" if paid else "free", checkout_id),
                 )
             with open(INBOX, "a", encoding="utf-8") as inbox:
                 inbox.write(json.dumps(entry, ensure_ascii=False) + "\n")

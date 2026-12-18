@@ -1,4 +1,4 @@
-     /*
+/*
 ✨ CoonDev • https://dev.coonlink.com/
 
  ▄█▄    ████▄ ████▄    ▄   ██▄   ▄███▄      ▄
@@ -12,6 +12,7 @@
     
     const video = document.getElementById('bg-video');
     const CDN = "{{cdn}}"
+    const SUMUP_SDK = '{{sumup.sdk}}';
     const V = '?v=' + Date.now();
     const loader = document.getElementById('loader');
     const loadImg = f => new Promise(r => { const i = new Image(); i.src = CDN + f; i.decode ? i.decode().then(r, r) : (i.onload = i.onerror = r); });
@@ -319,28 +320,108 @@
       showToast.timer = setTimeout(() => toast.classList.remove('show'), 6000);
     }
 
+    let paidCheckout = '';
+    let skipBusy = false;
+    let payBlockShown = false;
+
+    function loadSumupSdk() {
+      if (window.SumupCard) return Promise.resolve();
+      if (!window.sumupSdkPromise) {
+        window.sumupSdkPromise = new Promise((resolve, reject) => {
+          const script = document.createElement('script');
+          script.src = SUMUP_SDK;
+          script.onload = resolve;
+          script.onerror = reject;
+          document.head.appendChild(script);
+        });
+      }
+      return window.sumupSdkPromise;
+    }
+
+    function showPayBlock(price) {
+      if (payBlockShown) return;
+      payBlockShown = true;
+      const block = document.createElement('div');
+      block.id = 'pay-block';
+      const message = document.createElement('p');
+      message.textContent = 'The line is long right now.';
+      const pay = document.createElement('button');
+      pay.type = 'button';
+      pay.textContent = `Pay €${Number(price).toFixed(2)} and send now`;
+      const free = document.createElement('button');
+      free.type = 'button';
+      free.textContent = 'Send for free';
+      const card = document.createElement('div');
+      card.id = 'sumup-card';
+      block.append(message, pay, free, card);
+      form.querySelector('.letter-actions').before(block);
+      free.addEventListener('click', () => { skipBusy = true; block.remove(); form.requestSubmit(); });
+      pay.addEventListener('click', async () => {
+        pay.disabled = true;
+        free.disabled = true;
+        message.textContent = 'Creating checkout...';
+        try {
+          await loadSumupSdk();
+          const response = await fetch('/api/checkout', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({amount: price, description: 'Santa letter'})});
+          const result = await response.json().catch(() => ({}));
+          if (!result.id) throw new Error(result.message || 'checkout failed');
+          message.textContent = 'Enter your card details.';
+          SumupCard.mount({id: 'sumup-card', checkoutId: result.id, onResponse(type, body) {
+            const status = body && typeof body === 'object' && 'status' in body ? String(body.status || '') : '';
+            if (type === 'success') {
+              paidCheckout = result.id;
+              block.remove();
+              form.requestSubmit();
+            } else {
+              message.textContent = `Payment: ${type}${status ? ' (' + status + ')' : ''}`;
+              pay.disabled = false;
+              free.disabled = false;
+            }
+          }});
+        } catch {
+          message.textContent = 'Payment is unavailable right now.';
+          pay.disabled = false;
+          free.disabled = false;
+        }
+      });
+    }
+
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
       if (wishLocked || !form.reportValidity()) return;
+      if (!paidCheckout && !skipBusy) {
+        try {
+          const load = await fetch('/api/load').then((response) => response.json());
+          if (load.busy) { showPayBlock(load.price); return; }
+        } catch {}
+      }
       const submitButton = form.querySelector('button[type="submit"]');
       const nameInput = form.querySelector('input[name="name"]');
       const wishInput = form.querySelector('textarea[name="wish"]');
-      const payload = {name: nameInput.value.trim(),wish: wishInput.value.trim(),fingerprint: await deviceFingerprint(),ip: clientIp};
+      const captcha = typeof turnstile !== 'undefined' ? (turnstile.getResponse() || '') : '';
+      const payload = {name: nameInput.value.trim(),wish: wishInput.value.trim(),fingerprint: await deviceFingerprint(),ip: clientIp,captcha,checkout: paidCheckout};
       const token = await ensureToken();
       submitButton.disabled = true;
       submitButton.textContent = 'Sending...';
+      let retry = false;
       try {
         const response = await fetch('/api/letter', {method: 'POST',headers: { 'Content-Type': 'application/json', 'X-Wish-Token': token },body: JSON.stringify(payload)});
         const result = await response.json().catch(() => ({}));
         if (!response.ok || !result.ok) {
+          if (result.retry) {
+            retry = true;
+            showToast(result.message || 'Please try again.', true);
+            if (typeof turnstile !== 'undefined') turnstile.reset();
+            return;
+          }
           playSentVideo(response.status === 409 ? 'ok' : 'fail');
           return;
         }
         form.reset();
         playSentVideo('ok');
       } catch {playSentVideo('fail');} finally {
-        wishLocked = true;
-        submitButton.disabled = true;
+        if (!retry) wishLocked = true;
+        submitButton.disabled = retry ? false : true;
         submitButton.textContent = 'Send a letter';
       }
     });
@@ -483,9 +564,7 @@
       requestAnimationFrame(tick);
     }
 
-    addEventListener('pageshow', (event) => {
-      if (event.persisted) checkSpent();
-    });
+    addEventListener('pageshow', (event) => {if (event.persisted) checkSpent();});
 
     addEventListener('resize', measure);
     addEventListener('load', () => {
