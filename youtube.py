@@ -194,18 +194,16 @@ class MusicLibrary:
             while not self.stop.is_set():
                 if not self.queue:
                     if not self.files:
-                        self.cond.wait(2)
-                        continue
+                        return None
                     order = list(self.files)
                     if self.shuffle:
                         random.shuffle(order)
                     self.queue = order
-                name = self.queue.pop(0)
-                while not self.is_ready(name) and name not in self.failed and not self.stop.is_set():
-                    self.cond.wait(2)
-                if name in self.failed:
-                    self.cond.wait(.5)
-                    continue
+                ready = [name for name in self.queue if self.is_ready(name)]
+                if not ready:
+                    return None
+                name = ready[0]
+                self.queue.remove(name)
                 return self.path(name)
         return None
 
@@ -333,7 +331,7 @@ class Overlay:
         self.width = width
         self.height = height
         self.scale = height / self.BASE_HEIGHT
-        self.FPS = self.ALERT_FPS = max(1, int(STREAM.get("fps", 12)))
+        self.FPS = self.ALERT_FPS = max(1, int(STREAM.get("output_fps", STREAM.get("fps", 12))))
         self.tz = timezone
         self.lat = lat
         self.lon = lon
@@ -828,12 +826,29 @@ class Broadcast:
         return state
 
 def encoder_args(live, record, destinations=None):
+    """Build conservative encoder settings for a stable, low-latency live feed."""
     if live:
-        options = ["-c:v", "libx264", "-preset", str(STREAM.get("preset", "veryfast")), "-tune", "zerolatency","-pix_fmt", "yuv420p", "-b:v", str(STREAM.get("bitrate", "2500k")), "-maxrate", str(STREAM.get("bitrate", "2500k")), "-bufsize", str(STREAM.get("bitrate", "2500k")),"-g", "48", "-keyint_min", "48", "-sc_threshold", "0","-c:a", "aac", "-b:a", "160k"]
+        fps = max(1, int(STREAM.get("output_fps", STREAM.get("fps", 12))))
+        bitrate = str(STREAM.get("bitrate", "2200k"))
+        options = [
+            "-c:v", "libx264",
+            "-preset", str(STREAM.get("preset", "ultrafast")),
+            "-tune", "zerolatency",
+            "-pix_fmt", "yuv420p",
+            "-b:v", bitrate,
+            "-maxrate", bitrate,
+            "-bufsize", str(STREAM.get("bufsize", "4400k")),
+            # YouTube expects a keyframe about every two seconds.
+            "-g", str(fps * 2), "-keyint_min", str(fps * 2),
+            "-sc_threshold", "0",
+            "-threads", str(STREAM.get("threads", 0)),
+            "-c:a", "aac", "-b:a", str(STREAM.get("audio_bitrate", "128k")),
+            "-max_muxing_queue_size", "1024",
+        ]
         if destinations and len(destinations) > 1:
             return options + ["-f", "tee", "|".join(f"[f=flv:onfail=ignore]{url}" for _, url in destinations)]
-        return options + ["-f", "flv", destinations[0][1] if destinations else RTMP_URL]
-    return ["-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p","-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", record]
+        return options + ["-flvflags", "no_duration_filesize", "-f", "flv", destinations[0][1] if destinations else RTMP_URL]
+    return ["-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", record]
 
 def main():
     parser = argparse.ArgumentParser(description="Background video with music, recorded locally or streamed to YouTube.")
@@ -943,15 +958,24 @@ def main():
         command += ["-re"]
         if not args.live:
             log("recording in real time (use --fast to encode faster)")
-    command += ["-stream_loop", "-1", "-i", bg_path,"-f", "s16le", "-ar", str(SAMPLE_RATE), "-ac", str(CHANNELS), "-i", "pipe:0"]
+    command += [
+        "-thread_queue_size", str(STREAM.get("input_queue", 512)),
+        "-stream_loop", "-1", "-i", bg_path,
+        "-thread_queue_size", str(STREAM.get("input_queue", 512)),
+        "-f", "s16le", "-ar", str(SAMPLE_RATE), "-ac", str(CHANNELS), "-i", "pipe:0",
+    ]
     if overlay:
-        command += ["-analyzeduration", "0", "-fpsprobesize", "0", "-f", "rawvideo", "-pixel_format", "rgba", "-video_size", f"{width}x{height}", "-framerate", str(overlay.FPS), "-i", overlay.fifo]
+        command += ["-thread_queue_size", str(STREAM.get("input_queue", 512)), "-analyzeduration", "0", "-fpsprobesize", "0", "-f", "rawvideo", "-pixel_format", "rgba", "-video_size", f"{width}x{height}", "-framerate", str(overlay.FPS), "-i", overlay.fifo]
     if args.duration > 0:
         command += ["-t", str(args.duration)]
     if overlay:
         command += ["-filter_complex", overlay.filter_complex(), "-map", "[vout]", "-map", "1:a:0"]
     else:
         command += ["-map", "0:v:0", "-map", "1:a:0"]
+    if args.live:
+        # Keep the original (auto-detected) resolution, but reduce frame processing
+        # to a predictable cadence that matches the overlay renderer.
+        command += ["-r", str(max(1, int(STREAM.get("output_fps", STREAM.get("fps", 12))))), "-fps_mode", "cfr"]
     command += encoder_args(args.live, args.record, destinations)
     line = " ".join(command)
     for _, url in destinations:
@@ -995,10 +1019,18 @@ def main():
             voice_queue.put({"id": -1, "name": "Alex", "wish": "I want a warm scarf and a very long holiday with my family somewhere far from work"})
         threading.Thread(target=fake_alert, daemon=True).start()
 
+    silence = bytes(SAMPLE_RATE * CHANNELS * 2 // 4)
+
     def feed_audio():
         while not library.stop.is_set() and process.poll() is None:
             track = library.next_track()
             if not track:
+                try:
+                    process.stdin.write(silence)
+                    process.stdin.flush()
+                except (BrokenPipeError, ValueError):
+                    return
+                time.sleep(.25)
                 continue
             decoder = subprocess.Popen(["ffmpeg", "-v", "error", "-i", track, "-f", "s16le", "-acodec", "pcm_s16le","-ar", str(SAMPLE_RATE), "-ac", str(CHANNELS), "-"],stdout=subprocess.PIPE)
             try:
