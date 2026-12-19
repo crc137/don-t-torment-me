@@ -829,7 +829,7 @@ def encoder_args(live, record, destinations=None):
     """Build conservative encoder settings for a stable, low-latency live feed."""
     if live:
         fps = max(1, int(STREAM.get("output_fps", STREAM.get("fps", 12))))
-        bitrate = str(STREAM.get("bitrate", "2200k"))
+        bitrate = str(STREAM.get("bitrate", "2500k"))
         options = [
             "-c:v", "libx264",
             "-preset", str(STREAM.get("preset", "ultrafast")),
