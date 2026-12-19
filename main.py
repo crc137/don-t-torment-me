@@ -344,11 +344,18 @@ class Handler(SimpleHTTPRequestHandler):
                 pid = int(handle.read().strip() or 0)
         except (OSError, ValueError):
             return 0
-        if pid:
-            try:
-                os.kill(pid, 0)
-            except OSError:
-                return 0
+        if not pid:
+            return 0
+        try:
+            with open(f"/proc/{pid}/stat", encoding="utf-8") as handle:
+                if handle.read().split(") ", 1)[1][:1] in ("Z", "X"):
+                    return 0
+        except (OSError, IndexError):
+            pass
+        try:
+            os.kill(pid, 0)
+        except OSError:
+            return 0
         return pid
 
     def stream_endpoint(self, action):
