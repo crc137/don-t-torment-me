@@ -358,6 +358,14 @@ class Handler(SimpleHTTPRequestHandler):
             return 0
         return pid
 
+    @staticmethod
+    def stream_log_tail(lines=10):
+        try:
+            with open(STREAM_LOG, encoding="utf-8", errors="replace") as handle:
+                return "\n".join(handle.read().splitlines()[-lines:])
+        except OSError:
+            return ""
+
     def stream_endpoint(self, action):
         token = parse_qs(urlparse(self.path).query).get("key", [""])[0]
         expected = os.environ.get("STREAM_TOKEN", "")
@@ -386,7 +394,16 @@ class Handler(SimpleHTTPRequestHandler):
                     process = subprocess.Popen([sys.executable, script, "--live"], cwd=ROOT, stdout=log_file, stderr=subprocess.STDOUT, start_new_session=True)
                 with open(STREAM_PID, "w", encoding="utf-8") as handle:
                     handle.write(str(process.pid))
-                self.send_json(200, {"ok": True, "pid": process.pid})
+                time.sleep(2)
+                tail = self.stream_log_tail()
+                if process.poll() is not None:
+                    try:
+                        os.remove(STREAM_PID)
+                    except OSError:
+                        pass
+                    self.send_json(500, {"ok": False, "message": "Stream exited right after start.", "log": tail})
+                    return
+                self.send_json(200, {"ok": True, "pid": process.pid, "log": tail})
             else:
                 if not pid:
                     self.send_json(200, {"ok": True, "already": True, "message": "Stream is not running."})
