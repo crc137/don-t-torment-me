@@ -362,7 +362,7 @@ class Handler(SimpleHTTPRequestHandler):
             pid = self.stream_pid()
             if action == "start":
                 if pid:
-                    self.send_json(409, {"ok": False, "message": f"Stream is already running (pid {pid})."})
+                    self.send_json(200, {"ok": True, "pid": pid, "already": True, "message": "Stream is already running."})
                     return
                 if not os.environ.get("YOUTUBE_STREAM_KEY"):
                     self.send_json(400, {"ok": False, "message": "YOUTUBE_STREAM_KEY is not set."})
@@ -382,7 +382,7 @@ class Handler(SimpleHTTPRequestHandler):
                 self.send_json(200, {"ok": True, "pid": process.pid})
             else:
                 if not pid:
-                    self.send_json(409, {"ok": False, "message": "Stream is not running."})
+                    self.send_json(200, {"ok": True, "already": True, "message": "Stream is not running."})
                     return
                 try:
                     os.killpg(pid, signal.SIGTERM)
