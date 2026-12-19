@@ -77,7 +77,6 @@ def config_tokens(config):
     return tokens
 
 TOKENS = config_tokens(CONFIG)
-TOKENS["turnstile.sitekey"] = os.environ.get("TURNSTILE_SITE_KEY", "")
 
 def render_tokens(text):
     for token, value in TOKENS.items():
@@ -106,10 +105,13 @@ def paid_checkout(checkout_id):
         return None
     return checkout
 
+def turnstile_enabled():
+    return bool(os.environ.get("TURNSTILE_SECRET")) and os.environ.get("PY_ENV", "").strip().lower() != "development"
+
 def verify_turnstile(token, client_ip):
-    secret = os.environ.get("TURNSTILE_SECRET", "")
-    if not secret:
+    if not turnstile_enabled():
         return True
+    secret = os.environ.get("TURNSTILE_SECRET", "")
     if not isinstance(token, str) or not token:
         return False
     body = urlencode({"secret": secret, "response": token, "remoteip": client_ip}).encode("utf-8")
@@ -118,6 +120,10 @@ def verify_turnstile(token, client_ip):
             return bool(json.loads(response.read().decode("utf-8")).get("success"))
     except (urllib.error.URLError, OSError, ValueError):
         return False
+
+TOKENS["turnstile.sitekey"] = os.environ.get("TURNSTILE_SITE_KEY", "")
+TOKENS["turnstile.head"] = f'<script src="{TOKENS["turnstile.script"]}" async defer></script>' if turnstile_enabled() else ""
+TOKENS["turnstile.widget"] = f'<div class="cf-turnstile" data-sitekey="{TOKENS["turnstile.sitekey"]}" data-theme="light"></div>' if turnstile_enabled() else ""
 
 PORT = int(os.environ.get("PORT", "3000"))
 HOST = os.environ.get("HOST", "0.0.0.0")
@@ -464,7 +470,7 @@ class Handler(SimpleHTTPRequestHandler):
             with db_connection() as con, con.cursor() as cur:
                 cur.execute("SELECT COUNT(*) FROM wishes WHERE received_at > %s", (since,))
                 waiting = cur.fetchone()[0]
-            self.send_json(200, {"busy": waiting >= BUSY_AFTER, "waiting": waiting, "min_amount": PAYMENT_MIN, "voice_price": VOICE_PRICE})
+            self.send_json(200, {"busy": waiting >= BUSY_AFTER, "waiting": waiting, "min_amount": PAYMENT_MIN, "voice_price": VOICE_PRICE, "turnstile": turnstile_enabled()})
             return
         if parsed.path == "/api/checkout":
             checkout_id = parse_qs(parsed.query).get("id", [""])[0]
@@ -506,12 +512,14 @@ class Handler(SimpleHTTPRequestHandler):
         if not 0.5 <= amount <= 100:
             self.send_json(400, {"ok": False, "message": "Invalid amount."})
             return
+        scheme = self.headers.get("X-Forwarded-Proto", "http")
+        host = self.headers.get("Host") or "localhost"
         try:
-            checkout = sumup_request("POST", "/checkouts", {"amount": amount,"checkout_reference": f"WISH-{secrets.token_hex(8)}","currency": "EUR","merchant_code": merchant,"description": str(data.get("description") or "Santa letter")[:120]})
+            checkout = sumup_request("POST", "/checkouts", {"amount": amount,"checkout_reference": f"WISH-{secrets.token_hex(8)}","currency": "EUR","merchant_code": merchant,"description": str(data.get("description") or "Santa letter")[:120],"hosted_checkout": {"enabled": True},"return_url": f"{scheme}://{host}/?payment=1"})
         except (urllib.error.URLError, OSError, ValueError):
             self.send_json(502, {"ok": False, "message": "Payment provider is unavailable."})
             return
-        self.send_json(200, {"ok": True, "id": checkout.get("id")})
+        self.send_json(200, {"ok": True, "id": checkout.get("id"), "url": checkout.get("hosted_checkout_url", "")})
 
     def do_POST(self):
         parsed = urlparse(self.path)
@@ -581,7 +589,7 @@ class Handler(SimpleHTTPRequestHandler):
         voice = bool(data.get("voice")) if isinstance(data, dict) else False
         paid = paid_checkout(checkout_id) if checkout_id else None
         if checkout_id and not paid:
-            self.send_json(400, {"ok": False, "retry": True, "message": "Payment was not completed. Please try again."})
+            self.send_json(400, {"ok": False, "retry": True, "code": "payment", "message": "Payment was not completed. Please try again."})
             return
         if paid:
             try:
@@ -589,13 +597,13 @@ class Handler(SimpleHTTPRequestHandler):
             except (TypeError, ValueError):
                 amount = 0
             if amount + 1e-9 < PAYMENT_MIN + (VOICE_PRICE if voice else 0):
-                self.send_json(400, {"ok": False, "retry": True, "message": "The payment does not cover the voice option."})
+                self.send_json(400, {"ok": False, "retry": True, "code": "payment", "message": "The payment does not cover the voice option."})
                 return
         if not paid and wish_spent(fingerprint):
             self.send_json(409, {"ok": False, "message": "A wish from this device has already been sent."})
             return
         captcha = data.get("captcha") if isinstance(data, dict) else None
-        if not verify_turnstile(captcha, letter_ip):
+        if not paid and not verify_turnstile(captcha, letter_ip):
             self.send_json(400, {"ok": False, "retry": True, "message": "Please complete the check and try again."})
             return
 

@@ -63,15 +63,15 @@ SITE_URL = SERVICES.get("site_url", "http://localhost:3000")
 TTS_URL = SERVICES.get("tts", "https://ttsai.coonlink.com")
 YOUTUBE_API = SERVICES.get("youtube_api", "https://www.googleapis.com/youtube/v3")
 YOUTUBE_OAUTH = SERVICES.get("youtube_oauth", "https://oauth2.googleapis.com/token")
-CHANNELS = CONFIG.get("channels") or [{"name": "youtube", "key_env": "YOUTUBE_STREAM_KEY"}]
+STREAM_CHANNELS = CONFIG.get("channels") or [{"name": "youtube", "env": "YOUTUBE_STREAM_KEY"}]
 
 def channel_urls(numbers, override_key=""):
     """Resolves the selected channel numbers into (name, rtmp url) pairs."""
     destinations = []
     for number in numbers:
-        if not 1 <= number <= len(CHANNELS):
-            raise ValueError(f"unknown channel {number}: only {len(CHANNELS)} configured")
-        channel = CHANNELS[number - 1]
+        if not 1 <= number <= len(STREAM_CHANNELS):
+            raise ValueError(f"unknown channel {number}: only {len(STREAM_CHANNELS)} configured")
+        channel = STREAM_CHANNELS[number - 1]
         key_env = channel.get("env", "")
         key = override_key if number == 1 and override_key else os.environ.get(key_env, "")
         if not key:

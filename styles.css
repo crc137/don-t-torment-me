@@ -24,7 +24,7 @@
     .postcard-half.left {right: calc(50% + 1vh)}
     .postcard-half.right {left: calc(50% + 1vh)}
     @media (orientation: portrait) {.postcard-half {height: min(80vh, 44vw)}}
-    #envelope {position: fixed;left: 50%;bottom: 1.5rem;translate: -50% 0;z-index: 6;width: 6rem;padding: 0;border: none;background: none;cursor: pointer;opacity: .8;transition: opacity .4s ease, transform .4s ease}
+    #envelope {position: fixed;left: 50%;bottom: 1.5rem;translate: -50% 0;z-index: 6;width: 6rem;padding: 0;border: none;background: none;cursor: pointer;transition: opacity .4s ease, transform .4s ease}
     #envelope:hover {opacity: 1;transform: translateY(-.2rem)}
     #envelope.gone {opacity: 0;pointer-events: none}
     #envelope img {display: block;width: 100%;height: auto;filter: drop-shadow(0 .25rem .75rem rgba(0, 0, 0, .45));animation: envelope-bob 3.2s ease-in-out infinite}

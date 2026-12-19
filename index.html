@@ -26,7 +26,7 @@
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:image" content="{{site.og_cover}}">
   <link rel="stylesheet" href="styles.css">
-  <script src="{{turnstile.script}}" async defer></script>
+  {{turnstile.head}}
 </head>
 <body>
   <div id="rotate-overlay"></div>
@@ -62,7 +62,7 @@
       <label>What to ask
         <textarea name="wish" required maxlength="1000" placeholder="Your wish..."></textarea>
       </label>
-      <div class="cf-turnstile" data-sitekey="{{turnstile.sitekey}}" data-theme="light"></div>
+      {{turnstile.widget}}
       <div class="letter-actions">
         <button type="submit">Send a letter</button>
       </div>
