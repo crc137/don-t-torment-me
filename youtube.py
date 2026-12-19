@@ -14,7 +14,7 @@ import urllib.error
 import urllib.request
 from array import array
 from collections import deque
-from datetime import datetime
+from datetime import datetime, timezone
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -61,6 +61,24 @@ WEATHER_URL = SERVICES.get("weather", "https://api.open-meteo.com/v1/forecast")
 RTMP_URL = SERVICES.get("rtmp", "rtmp://a.rtmp.youtube.com/live2/")
 SITE_URL = SERVICES.get("site_url", "http://localhost:3000")
 TTS_URL = SERVICES.get("tts", "https://ttsai.coonlink.com")
+YOUTUBE_API = SERVICES.get("youtube_api", "https://www.googleapis.com/youtube/v3")
+YOUTUBE_OAUTH = SERVICES.get("youtube_oauth", "https://oauth2.googleapis.com/token")
+CHANNELS = CONFIG.get("channels") or [{"name": "youtube", "key_env": "YOUTUBE_STREAM_KEY"}]
+
+def channel_urls(numbers, override_key=""):
+    """Resolves the selected channel numbers into (name, rtmp url) pairs."""
+    destinations = []
+    for number in numbers:
+        if not 1 <= number <= len(CHANNELS):
+            raise ValueError(f"unknown channel {number}: only {len(CHANNELS)} configured")
+        channel = CHANNELS[number - 1]
+        key_env = channel.get("env", "")
+        key = override_key if number == 1 and override_key else os.environ.get(key_env, "")
+        if not key:
+            raise ValueError(f"channel {number} ({channel.get('name', '?')}) has no stream key: set {key_env}")
+        rtmp = (channel.get("rtmp") or RTMP_URL).rstrip("/")
+        destinations.append((channel.get("name", str(number)), f"{rtmp}/{key}"))
+    return destinations
 DONATION_URL = asset_url("donation_video", "letter-sent-to-santa-donation.webm")
 ALERT_SOUND_URL = asset_url("alert_sound", "sound_of_a_piece_of.wav")
 
@@ -733,9 +751,87 @@ class Donations:
                     last_error = str(exc)
             self.stop.wait(self.poll)
 
-def encoder_args(live, record, key):
+class Broadcast:
+    """Creates, starts and ends the YouTube live broadcast through the Data API."""
+
+    def __init__(self, directory, dry_run=False):
+        self.directory = directory
+        self.dry_run = dry_run
+        self.state_path = os.path.join(directory, "broadcast.json")
+        self.client_id = os.environ.get("YOUTUBE_CLIENT_ID", "")
+        self.client_secret = os.environ.get("YOUTUBE_CLIENT_SECRET", "")
+        self.refresh_token = os.environ.get("YOUTUBE_REFRESH_TOKEN", "")
+
+    def load_state(self):
+        try:
+            with open(self.state_path, encoding="utf-8") as handle:
+                return json.load(handle)
+        except (OSError, ValueError):
+            return {}
+
+    def save_state(self, state):
+        os.makedirs(self.directory, exist_ok=True)
+        with open(self.state_path, "w", encoding="utf-8") as handle:
+            json.dump(state, handle)
+
+    def access_token(self):
+        if not (self.client_id and self.client_secret and self.refresh_token):
+            raise RuntimeError("YouTube is not configured: set YOUTUBE_CLIENT_ID, YOUTUBE_CLIENT_SECRET and YOUTUBE_REFRESH_TOKEN.")
+        body = urlencode({"client_id": self.client_id, "client_secret": self.client_secret, "refresh_token": self.refresh_token, "grant_type": "refresh_token"}).encode("utf-8")
+        with urllib.request.urlopen(YOUTUBE_OAUTH, data=body, timeout=15) as response:
+            return json.loads(response.read().decode("utf-8"))["access_token"]
+
+    def api(self, method, path, payload=None):
+        url = YOUTUBE_API + path
+        if self.dry_run:
+            log(f"DRY {method} {url}" + (f" {json.dumps(payload, ensure_ascii=False)}" if payload else ""))
+            return {}
+        request = urllib.request.Request(
+            url,
+            data=json.dumps(payload).encode("utf-8") if payload is not None else None,
+            method=method,
+            headers={"Authorization": f"Bearer {self.access_token()}", "Content-Type": "application/json"},
+        )
+        with urllib.request.urlopen(request, timeout=20) as response:
+            return json.loads(response.read().decode("utf-8") or "{}")
+
+    def start(self, title):
+        now = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+        broadcast = self.api("POST", "/liveBroadcasts?part=snippet,status,contentDetails", {
+            "snippet": {"title": title, "scheduledStartTime": now},
+            "status": {"privacyStatus": "public", "selfDeclaredMadeForKids": False},
+        })
+        streams = (self.api("GET", "/liveStreams?part=id,cdn&mine=true") or {}).get("items") or []
+        stream = streams[0] if streams else self.api("POST", "/liveStreams?part=snippet,cdn,contentDetails,status", {
+            "snippet": {"title": title},
+            "cdn": {"frameRate": "variable", "ingestionType": "rtmp", "resolution": "variable"},
+            "contentDetails": {"isReusable": True},
+        })
+        broadcast_id = broadcast.get("id") or ("<broadcast>" if self.dry_run else "")
+        stream_id = stream.get("id") or ("<stream>" if self.dry_run else "")
+        key = (stream.get("cdn") or {}).get("ingestionInfo", {}).get("streamName", "")
+        state = {"broadcast": broadcast_id, "stream": stream_id, "key": key}
+        if not self.dry_run:
+            self.save_state(state)
+        if broadcast_id:
+            self.api("POST", f"/liveBroadcasts/bind?part=id,contentDetails&id={broadcast_id}&streamId={stream_id}")
+            self.api("POST", f"/liveBroadcasts/transition?part=status&broadcastStatus=testing&id={broadcast_id}")
+            self.api("POST", f"/liveBroadcasts/transition?part=status&broadcastStatus=live&id={broadcast_id}")
+        return state
+
+    def end(self):
+        state = self.load_state()
+        if not state.get("broadcast"):
+            raise RuntimeError("No broadcast to end: run --broadcast-start first.")
+        self.api("POST", f"/liveBroadcasts/transition?part=status&broadcastStatus=complete&id={state['broadcast']}")
+        return state
+
+def encoder_args(live, record, destinations=None):
     if live:
-        return ["-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency","-pix_fmt", "yuv420p", "-b:v", "2500k", "-maxrate", "2500k", "-bufsize", "5000k","-g", "48", "-keyint_min", "48", "-sc_threshold", "0","-c:a", "aac", "-b:a", "160k","-f", "flv", RTMP_URL + key]
+        options = ["-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency","-pix_fmt", "yuv420p", "-b:v", "2500k", "-maxrate", "2500k", "-bufsize", "5000k","-g", "48", "-keyint_min", "48", "-sc_threshold", "0","-c:a", "aac", "-b:a", "160k"]
+        if destinations and len(destinations) > 1:
+            return options + ["-f", "tee", "|".join(f"[f=flv:onfail=ignore]{url}" for _, url in destinations)]
+        return options + ["-f", "flv", destinations[0][1] if destinations else RTMP_URL]
     return ["-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p","-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", record]
 
 def main():
@@ -761,12 +857,22 @@ def main():
     parser.add_argument("--alert-seconds", type=float, default=6, help="how long a donation alert stays on screen")
     parser.add_argument("--no-alerts", action="store_true", help="do not show donation alerts")
     parser.add_argument("--test-alert", action="store_true", help="show a fake donation alert after 2 seconds (preview)")
+    parser.add_argument("--broadcast-start", action="store_true", help="create a broadcast scheduled for now and go live")
+    parser.add_argument("--broadcast-end", action="store_true", help="end the current broadcast")
+    parser.add_argument("--title", default="Leave me alone", help="broadcast title")
+    parser.add_argument("--dry-run", action="store_true", help="print the YouTube API requests without sending them")
     parser.add_argument("--tts-timeout", type=float, default=15, help="how long to wait for the spoken letter before showing the alert without it")
+    parser.add_argument("--channels", default="1", help="which channels to stream to, e.g. '1 2 3'")
     args = parser.parse_args()
 
-    if args.live and not args.key:
-        parser.error("--live needs a stream key (--key or YOUTUBE_STREAM_KEY); refusing to contact YouTube without one.")
-    if args.key and not args.live:
+    destinations = []
+    if args.live:
+        try:
+            numbers = [int(part) for part in args.channels.replace(",", " ").split()]
+            destinations = channel_urls(numbers, args.key)
+        except ValueError as exc:
+            parser.error(str(exc))
+    elif args.key:
         log("stream key ignored: --live not given")
 
     day_one = None
@@ -783,6 +889,17 @@ def main():
 
     cache_dir = os.path.abspath(args.cache)
     os.makedirs(cache_dir, exist_ok=True)
+    if args.broadcast_start or args.broadcast_end:
+        broadcast = Broadcast(cache_dir, dry_run=args.dry_run)
+        try:
+            state = broadcast.start(args.title) if args.broadcast_start else broadcast.end()
+        except (RuntimeError, urllib.error.URLError, OSError, ValueError) as exc:
+            log(f"broadcast: {exc}")
+            sys.exit(1)
+        if state.get("key"):
+            log(f"stream key: {state['key']}")
+        log("broadcast started" if args.broadcast_start else "broadcast ended")
+        return
     log("preparing background video")
     bg_path = download(BG_VIDEO_URL, os.path.join(cache_dir, "bg.mp4"))
     library = MusicLibrary(cache_dir, refresh=args.refresh, shuffle=args.shuffle, cdn=args.cdn, list_url=args.music_list)
@@ -815,6 +932,7 @@ def main():
             log(f"overlay disabled: {exc}")
 
     if args.live:
+        log(f"streaming to: {', '.join(name for name, _ in destinations)}")
         for remaining in range(5, 0, -1):
             log(f"LIVE in {remaining}s - Ctrl+C to cancel")
             time.sleep(1)
@@ -833,8 +951,11 @@ def main():
         command += ["-filter_complex", overlay.filter_complex(), "-map", "[vout]", "-map", "1:a:0"]
     else:
         command += ["-map", "0:v:0", "-map", "1:a:0"]
-    command += encoder_args(args.live, args.record, args.key)
-    log(" ".join(command).replace(args.key, "***") if args.live else " ".join(command))
+    command += encoder_args(args.live, args.record, destinations)
+    line = " ".join(command)
+    for _, url in destinations:
+        line = line.replace(url, "<destination>")
+    log(line)
     
     process = subprocess.Popen(command, stdin=subprocess.PIPE, stderr=subprocess.PIPE)
 

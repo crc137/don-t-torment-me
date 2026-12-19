@@ -4,7 +4,10 @@ import json
 import os
 import re
 import secrets
+import signal
 import sqlite3
+import subprocess
+import sys
 import threading
 import time
 import unicodedata
@@ -25,6 +28,20 @@ except ImportError:
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(ROOT, "config.json")
+
+def load_env(path):
+    try:
+        with open(path, encoding="utf-8") as env_file:
+            for line in env_file:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, value = line.split("=", 1)
+                os.environ.setdefault(key.strip(), value.strip().strip("\"'"))
+    except OSError:
+        pass
+
+load_env(os.path.join(ROOT, ".env"))
 
 def load_config(path):
     try:
@@ -60,6 +77,7 @@ def config_tokens(config):
     return tokens
 
 TOKENS = config_tokens(CONFIG)
+TOKENS["turnstile.sitekey"] = os.environ.get("TURNSTILE_SITE_KEY", "")
 
 def render_tokens(text):
     for token, value in TOKENS.items():
@@ -101,24 +119,13 @@ def verify_turnstile(token, client_ip):
     except (urllib.error.URLError, OSError, ValueError):
         return False
 
-def load_env(path):
-    try:
-        with open(path, encoding="utf-8") as env_file:
-            for line in env_file:
-                line = line.strip()
-                if not line or line.startswith("#") or "=" not in line:
-                    continue
-                key, value = line.split("=", 1)
-                os.environ.setdefault(key.strip(), value.strip().strip("\"'"))
-    except OSError:
-        pass
-
-load_env(os.path.join(ROOT, ".env"))
-
 PORT = int(os.environ.get("PORT", "3000"))
 HOST = os.environ.get("HOST", "0.0.0.0")
 INBOX = os.path.join(ROOT, "letters.jsonl")
 DB_PATH = os.path.join(ROOT, "letters.db")
+STREAM_PID = os.path.join(ROOT, ".stream.pid")
+STREAM_LOG = os.path.join(ROOT, ".stream-cache", "stream.log")
+STREAM_LOCK = threading.Lock()
 TOKEN_COOKIE = "wish_token"
 MAX_LETTERS_PER_IP = 3
 BLOCKED_WORDS = {"блядь", "бля", "сука", "хуй", "хуя", "пизда", "пиздец", "ебать", "еблан","мудак", "мудила", "гандон", "долбоеб", "шлюха", "чмо","fuck", "fucking", "shit", "bitch", "asshole", "bastard", "motherfucker","cunt", "dickhead", "retard"}
@@ -322,6 +329,64 @@ class Handler(SimpleHTTPRequestHandler):
 
     TEMPLATED_EXTENSIONS = {".html", ".css", ".js"}
 
+    def stream_pid(self):
+        try:
+            with open(STREAM_PID, encoding="utf-8") as handle:
+                pid = int(handle.read().strip() or 0)
+        except (OSError, ValueError):
+            return 0
+        if pid:
+            try:
+                os.kill(pid, 0)
+            except OSError:
+                return 0
+        return pid
+
+    def stream_endpoint(self, action):
+        token = parse_qs(urlparse(self.path).query).get("key", [""])[0]
+        expected = os.environ.get("STREAM_TOKEN", "")
+        if expected and not secrets.compare_digest(token, expected):
+            self.send_json(403, {"ok": False, "message": "Bad key."})
+            return
+        script = os.path.join(ROOT, "youtube.py")
+        with STREAM_LOCK:
+            pid = self.stream_pid()
+            if action == "start":
+                if pid:
+                    self.send_json(409, {"ok": False, "message": f"Stream is already running (pid {pid})."})
+                    return
+                if not os.environ.get("YOUTUBE_STREAM_KEY"):
+                    self.send_json(400, {"ok": False, "message": "YOUTUBE_STREAM_KEY is not set."})
+                    return
+                try:
+                    subprocess.run([sys.executable, script, "--broadcast-start"], cwd=ROOT, capture_output=True, timeout=120)
+                except (OSError, subprocess.SubprocessError):
+                    pass
+                os.makedirs(os.path.dirname(STREAM_LOG), exist_ok=True)
+                with open(STREAM_LOG, "ab") as log_file:
+                    process = subprocess.Popen([sys.executable, script, "--live"], cwd=ROOT, stdout=log_file, stderr=subprocess.STDOUT, start_new_session=True)
+                with open(STREAM_PID, "w", encoding="utf-8") as handle:
+                    handle.write(str(process.pid))
+                self.send_json(200, {"ok": True, "pid": process.pid})
+            else:
+                if not pid:
+                    self.send_json(409, {"ok": False, "message": "Stream is not running."})
+                    return
+                try:
+                    os.killpg(pid, signal.SIGTERM)
+                except OSError:
+                    pass
+                try:
+                    os.remove(STREAM_PID)
+                except OSError:
+                    pass
+                try:
+                    subprocess.run([sys.executable, script, "--broadcast-end"], cwd=ROOT, capture_output=True, timeout=120)
+                except (OSError, subprocess.SubprocessError):
+                    pass
+                self.send_json(200, {"ok": True})
+
+
     def templated_path(self):
         path = self.translate_path(urlparse(self.path).path)
         if os.path.isdir(path):
@@ -358,6 +423,9 @@ class Handler(SimpleHTTPRequestHandler):
         parsed = urlparse(self.path)
         if parsed.path.startswith("/.") or parsed.path in ("/letters.db", "/letters.jsonl"):
             self.send_error(404)
+            return
+        if parsed.path in ("/api/stream/start", "/api/stream/stop"):
+            self.stream_endpoint(parsed.path.rsplit("/", 1)[-1])
             return
         if parsed.path == "/api/token":
             token = secrets.token_hex(16)
@@ -443,6 +511,10 @@ class Handler(SimpleHTTPRequestHandler):
         self.send_json(200, {"ok": True, "id": checkout.get("id")})
 
     def do_POST(self):
+        parsed = urlparse(self.path)
+        if parsed.path in ("/api/stream/start", "/api/stream/stop"):
+            self.stream_endpoint(parsed.path.rsplit("/", 1)[-1])
+            return
         if self.path == "/api/checkout":
             self.create_checkout()
             return
