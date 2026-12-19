@@ -367,11 +367,14 @@ class Handler(SimpleHTTPRequestHandler):
                 if not os.environ.get("YOUTUBE_STREAM_KEY"):
                     self.send_json(400, {"ok": False, "message": "YOUTUBE_STREAM_KEY is not set."})
                     return
+                os.makedirs(os.path.dirname(STREAM_LOG), exist_ok=True)
                 try:
-                    subprocess.run([sys.executable, script, "--broadcast-start"], cwd=ROOT, capture_output=True, timeout=120)
+                    broadcast = subprocess.run([sys.executable, script, "--broadcast-start"], cwd=ROOT, capture_output=True, timeout=120, text=True)
+                    if broadcast.returncode != 0:
+                        with open(STREAM_LOG, "a", encoding="utf-8") as log_file:
+                            log_file.write("broadcast-start failed:\n" + (broadcast.stdout + broadcast.stderr).strip() + "\n")
                 except (OSError, subprocess.SubprocessError):
                     pass
-                os.makedirs(os.path.dirname(STREAM_LOG), exist_ok=True)
                 with open(STREAM_LOG, "ab") as log_file:
                     process = subprocess.Popen([sys.executable, script, "--live"], cwd=ROOT, stdout=log_file, stderr=subprocess.STDOUT, start_new_session=True)
                 with open(STREAM_PID, "w", encoding="utf-8") as handle:
