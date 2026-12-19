@@ -469,8 +469,8 @@ class Overlay:
                 self.active_alert = (item, now, duration)
                 if self.sound:
                     self.sound.trigger()
-                    if item.get("voice"):
-                        self.sound.trigger_voice(item["voice"])
+                    if item.get("voice_file"):
+                        self.sound.trigger_voice(item["voice_file"])
                 if self.on_alert:
                     self.on_alert(item)
             return self.active_alert
@@ -853,10 +853,11 @@ def main():
             item = voice_queue.get()
             if item is None:
                 return
-            voice = tts.synthesize(str(item.get("wish", "")).replace("[link]", "")) if tts else None
-            if voice:
-                item["voice"] = voice
-                item["voice_seconds"] = probe_duration(voice)
+            if item.get("voice") and tts:
+                voice = tts.synthesize(str(item.get("wish", "")).replace("[link]", ""))
+                if voice:
+                    item["voice_file"] = voice
+                    item["voice_seconds"] = probe_duration(voice)
             overlay.add_alert(item)
 
     if overlay:

@@ -20,7 +20,7 @@
     Promise.race([Promise.all([...critical.map(loadImg), document.fonts.load('1rem Shift'), new Promise(r => video.readyState >= 2 ? r() : video.addEventListener('loadeddata', r, {once: true}))]), new Promise(r => setTimeout(r, 10000))]).then(() => {
       loader.classList.add('done');
       setTimeout(() => loader.remove(), 700);
-      ['paper-opening.webm', 'envelope-open.mp4'].forEach(f => fetch(CDN + f).catch(() => {}));
+      ['paper-opening.new.webm', 'envelope-open.mp4'].forEach(f => fetch(CDN + f).catch(() => {}));
       fetch(CDN + 'paper-closing.webm' + V).catch(() => {});
     });
     
@@ -321,6 +321,7 @@
     }
 
     let paidCheckout = '';
+    let paidVoice = false;
     let skipBusy = false;
     let payModal = null;
 
@@ -338,26 +339,34 @@
       return window.sumupSdkPromise;
     }
 
-    function showPayModal(price) {
+    function showPayModal(minAmount, voicePrice, voiceChecked = false) {
       if (payModal) return;
       payModal = document.createElement('div');
       payModal.id = 'pay-modal';
-      payModal.innerHTML = '<div class="pay-panel"><button type="button" class="pay-close" aria-label="Close">×</button><p>The line is long right now.</p><button type="button" class="primary" data-role="pay">Pay €' + Number(price).toFixed(2) + ' and send now</button><button type="button" data-role="free">Send for free</button><div id="sumup-card"></div></div>';
+      payModal.innerHTML = '<div class="pay-panel"><button type="button" class="pay-close" aria-label="Close">×</button><p>The line is long right now.</p><label class="pay-amount">Amount (€) <input type="number" min="' + minAmount + '" step="0.01" value="' + minAmount + '"></label><label class="pay-voice"><input type="checkbox"> Voice my letter on stream (+€' + Number(voicePrice).toFixed(2) + ')</label><button type="button" class="primary" data-role="pay"></button><button type="button" data-role="free">Send for free</button><div id="sumup-card"></div></div>';
       document.body.append(payModal);
       const message = payModal.querySelector('p');
       const pay = payModal.querySelector('[data-role="pay"]');
       const free = payModal.querySelector('[data-role="free"]');
+      const amountInput = payModal.querySelector('.pay-amount input');
+      const voiceInput = payModal.querySelector('.pay-voice input');
+      voiceInput.checked = voiceChecked;
+      const total = () => Math.round((Math.max(minAmount, Number(amountInput.value) || 0) + (voiceInput.checked ? voicePrice : 0)) * 100) / 100;
+      const refresh = () => { pay.textContent = `Pay €${total().toFixed(2)} and send now`; };
+      amountInput.addEventListener('input', refresh);
+      voiceInput.addEventListener('change', refresh);
+      refresh();
       const close = () => { payModal.remove(); payModal = null; };
       payModal.querySelector('.pay-close').addEventListener('click', close);
       payModal.addEventListener('click', (event) => { if (event.target === payModal) close(); });
-      free.addEventListener('click', () => { skipBusy = true; close(); form.requestSubmit(); });
+      free.addEventListener('click', () => { skipBusy = true; if (voiceOption) voiceOption.querySelector('input').checked = false; close(); form.requestSubmit(); });
       pay.addEventListener('click', async () => {
         pay.disabled = true;
         free.disabled = true;
         message.textContent = 'Creating checkout...';
         try {
           await loadSumupSdk();
-          const response = await fetch('/api/checkout', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({amount: price, description: 'Santa letter'})});
+          const response = await fetch('/api/checkout', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({amount: total(), description: 'Santa letter'})});
           const result = await response.json().catch(() => ({}));
           if (!result.id) throw new Error(result.message || 'checkout failed');
           message.textContent = 'Enter your card details.';
@@ -365,6 +374,7 @@
             const status = body && typeof body === 'object' && 'status' in body ? String(body.status || '') : '';
             if (type === 'success') {
               paidCheckout = result.id;
+              paidVoice = voiceInput.checked;
               close();
               form.requestSubmit();
             } else {
@@ -381,20 +391,35 @@
       });
     }
 
+    let voiceOption = null;
+    fetch('/api/load').then((response) => response.json()).then((load) => {
+      if (!load || !load.voice_price) return;
+      voiceOption = document.createElement('label');
+      voiceOption.className = 'voice-option';
+      voiceOption.innerHTML = `<input type="checkbox"> Voice it on stream (+€${Number(load.voice_price).toFixed(2)})`;
+      form.querySelector('.letter-actions').before(voiceOption);
+    }).catch(() => {});
+
+    const wishField = form.querySelector('textarea[name="wish"]');
+    wishField.addEventListener('scroll', () => {
+      wishField.style.backgroundPosition = `0 ${-wishField.scrollTop}px`;
+    });
+
     form.addEventListener('submit', async (e) => {
       e.preventDefault();
       if (wishLocked || !form.reportValidity()) return;
-      if (!paidCheckout && !skipBusy) {
+      const wantsVoice = Boolean(voiceOption && voiceOption.querySelector('input').checked);
+      if (!paidCheckout && (!skipBusy || wantsVoice)) {
         try {
           const load = await fetch('/api/load').then((response) => response.json());
-          if (load.busy) { showPayModal(load.price); return; }
+          if (load.busy || wantsVoice) { showPayModal(load.min_amount || 1, load.voice_price || 0, wantsVoice); return; }
         } catch {}
       }
       const submitButton = form.querySelector('button[type="submit"]');
       const nameInput = form.querySelector('input[name="name"]');
       const wishInput = form.querySelector('textarea[name="wish"]');
       const captcha = typeof turnstile !== 'undefined' ? (turnstile.getResponse() || '') : '';
-      const payload = {name: nameInput.value.trim(),wish: wishInput.value.trim(),fingerprint: await deviceFingerprint(),ip: clientIp,captcha,checkout: paidCheckout};
+      const payload = {name: nameInput.value.trim(),wish: wishInput.value.trim(),fingerprint: await deviceFingerprint(),ip: clientIp,captcha,checkout: paidCheckout,voice: paidVoice};
       const token = await ensureToken();
       submitButton.disabled = true;
       submitButton.textContent = 'Sending...';

@@ -40,8 +40,9 @@ def load_config(path):
 
 CONFIG = load_config(CONFIG_PATH)
 PAYMENT = CONFIG.get("payment") or {}
-PAYMENT_PRICE = float(PAYMENT.get("price", 1.5))
-BUSY_AFTER = int(PAYMENT.get("busy_after", 3))
+PAYMENT_MIN = float(PAYMENT.get("min_amount", 1))
+VOICE_PRICE = float(PAYMENT.get("voice_price", 4.58))
+BUSY_AFTER = int(PAYMENT.get("busy_after", 10))
 LOAD_WINDOW = int(PAYMENT.get("window_minutes", 10))
 
 def config_tokens(config):
@@ -84,11 +85,6 @@ def paid_checkout(checkout_id):
     if checkout.get("status") != "PAID":
         return None
     if checkout.get("merchant_code") and checkout["merchant_code"] != os.environ.get("SUMUP_MERCHANT_CODE", ""):
-        return None
-    try:
-        if float(checkout.get("amount") or 0) + 1e-9 < PAYMENT_PRICE:
-            return None
-    except (TypeError, ValueError):
         return None
     return checkout
 
@@ -256,8 +252,8 @@ def validate_letter(name, wish):
 
     if not name or len(name) > 60:
         return "Name must be between 1 and 60 characters.", False
-    if not wish or len(wish) > 500:
-        return "Message must be between 1 and 500 characters.", False
+    if not wish or len(wish) > 1000:
+        return "Message must be between 1 and 1000 characters.", False
 
     if not all(
         unicodedata.category(ch)[0] in ("L", "M") or ch in " ._'’-"
@@ -386,8 +382,8 @@ class Handler(SimpleHTTPRequestHandler):
             except ValueError:
                 after_id = 0
             with db_connection() as con, con.cursor() as cur:
-                cur.execute("SELECT id, received_at, name, wish FROM wishes WHERE id > %s ORDER BY id LIMIT 20", (after_id,))
-                items = [{"id": row[0], "received_at": row[1], "name": mask_links(row[2]), "wish": mask_links(row[3])[:160]} for row in cur.fetchall()]
+                cur.execute("SELECT id, received_at, name, wish, tier FROM wishes WHERE id > %s ORDER BY id LIMIT 20", (after_id,))
+                items = [{"id": row[0], "received_at": row[1], "name": mask_links(row[2]), "wish": mask_links(row[3])[:160], "voice": row[4] == "voice"} for row in cur.fetchall()]
                 cur.execute("SELECT COALESCE(MAX(id), 0) FROM wishes")
                 last = cur.fetchone()[0]
             self.send_json(200, {"items": items, "last": last})
@@ -397,7 +393,7 @@ class Handler(SimpleHTTPRequestHandler):
             with db_connection() as con, con.cursor() as cur:
                 cur.execute("SELECT COUNT(*) FROM wishes WHERE received_at > %s", (since,))
                 waiting = cur.fetchone()[0]
-            self.send_json(200, {"busy": waiting >= BUSY_AFTER, "waiting": waiting, "price": PAYMENT_PRICE})
+            self.send_json(200, {"busy": waiting >= BUSY_AFTER, "waiting": waiting, "min_amount": PAYMENT_MIN, "voice_price": VOICE_PRICE})
             return
         if parsed.path == "/api/checkout":
             checkout_id = parse_qs(parsed.query).get("id", [""])[0]
@@ -507,10 +503,19 @@ class Handler(SimpleHTTPRequestHandler):
             self.send_json(400, {"ok": False, "message": "Could not identify this device. Please reload the page."})
             return
         checkout_id = data.get("checkout") if isinstance(data, dict) else None
+        voice = bool(data.get("voice")) if isinstance(data, dict) else False
         paid = paid_checkout(checkout_id) if checkout_id else None
         if checkout_id and not paid:
             self.send_json(400, {"ok": False, "retry": True, "message": "Payment was not completed. Please try again."})
             return
+        if paid:
+            try:
+                amount = float(paid.get("amount") or 0)
+            except (TypeError, ValueError):
+                amount = 0
+            if amount + 1e-9 < PAYMENT_MIN + (VOICE_PRICE if voice else 0):
+                self.send_json(400, {"ok": False, "retry": True, "message": "The payment does not cover the voice option."})
+                return
         if not paid and wish_spent(fingerprint):
             self.send_json(409, {"ok": False, "message": "A wish from this device has already been sent."})
             return
@@ -540,7 +545,7 @@ class Handler(SimpleHTTPRequestHandler):
                         return
                 cur.execute(
                     "INSERT INTO wishes (received_at, name, wish, fingerprint, ip, user_agent, tier, checkout_ref) VALUES (%s, %s, %s, %s, %s, %s, %s, %s)",
-                    (entry["received_at"], entry["name"], entry["wish"], fingerprint, letter_ip, self.headers.get("User-Agent", ""), "paid" if paid else "free", checkout_id),
+                    (entry["received_at"], entry["name"], entry["wish"], fingerprint, letter_ip, self.headers.get("User-Agent", ""), "voice" if paid and voice else ("paid" if paid else "free"), checkout_id),
                 )
             with open(INBOX, "a", encoding="utf-8") as inbox:
                 inbox.write(json.dumps(entry, ensure_ascii=False) + "\n")

@@ -9,7 +9,7 @@
     "envelope": "envelope.min.webp",
     "envelope_open_mp4": "envelope-open.mp4",
     "envelope_open_webm": "envelope-open.webm",
-    "paper_open": "paper-opening.webm",
+    "paper_open": "paper-opening.new.webm",
     "paper_close": "paper-closing.webm",
     "paper_close_mp4": "paper-closing.mp4",
     "paper": "paper.min.webp",
@@ -19,7 +19,8 @@
     "font_ttf": "shift.ttf",
     "rotate": "rotate-smartphone.jpg",
     "og_cover": "og-cover.jpg",
-    "favicon": "favicon.ico"
+    "favicon": "favicon.ico",
+    "checkbox": "vintage_flags.png"
   },
   "stream": {
     "bg_video": "bg.mp4",
@@ -38,8 +39,9 @@
     "sdk": "https://gateway.sumup.com/gateway/ecom/card/v2/sdk.js"
   },
   "payment": {
-    "price": 1.5,
-    "busy_after": 3,
+    "min_amount": 1,
+    "voice_price": 4.58,
+    "busy_after": 10,
     "window_minutes": 10
   },
   "services": {
