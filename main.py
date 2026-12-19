@@ -412,6 +412,16 @@ class Handler(SimpleHTTPRequestHandler):
                     os.killpg(pid, signal.SIGTERM)
                 except OSError:
                     pass
+                for _ in range(20):
+                    if not self.stream_pid():
+                        break
+                    time.sleep(.25)
+                if self.stream_pid():
+                    try:
+                        os.killpg(pid, signal.SIGKILL)
+                    except OSError:
+                        pass
+                    time.sleep(.5)
                 try:
                     os.remove(STREAM_PID)
                 except OSError:
