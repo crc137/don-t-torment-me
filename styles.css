@@ -29,6 +29,9 @@
     #envelope.gone {opacity: 0;pointer-events: none}
     #envelope img {display: block;width: 100%;height: auto;filter: drop-shadow(0 .25rem .75rem rgba(0, 0, 0, .45));animation: envelope-bob 3.2s ease-in-out infinite}
     @keyframes envelope-bob {0%, 100% {transform: translateY(0)} 50% {transform: translateY(-.4rem)}}
+    #envelope .envelope-caption {position: absolute;left: 50%;bottom: calc(100% - .4rem);width: 20rem;height: 4rem;translate: -50% 0;overflow: visible;pointer-events: none;animation: envelope-bob 3.2s ease-in-out infinite;transition: opacity .5s ease}
+    #envelope .envelope-caption text {font-family: 'Shift', Georgia, 'Times New Roman', serif;font-size: 22px;letter-spacing: .08em;fill: #f3e9dc;paint-order: stroke;stroke: rgba(16, 7, 4, .55);stroke-width: 2px}
+    #envelope.opening .envelope-caption, #envelope.gone .envelope-caption {opacity: 0}
     #envelope-video {position: fixed;left: 0;bottom: 0;width: 2px;height: 2px;opacity: 0;pointer-events: none}
     #envelope-canvas {position: fixed;left: 50%;bottom: 1.5rem;translate: -50% 0;z-index: 7;width: 6rem;aspect-ratio: 3 / 4;cursor: pointer;animation: stage-in .45s ease both}
     #envelope-canvas[hidden] {display: none}
@@ -91,3 +94,4 @@
     #letter-form .voice-option {display: flex;align-items: center;justify-content: center;align-items: flex-end;gap: .4rem;font-size: clamp(.7rem, 1.7vh, .9rem);color: #4a3423}
     #letter-form .voice-option input, #pay-modal .pay-voice input {appearance: none;-webkit-appearance: none;flex: none;display: block;width: 1.18em;height: 1.15em;margin: 0;padding: 0;border: none;font-size: 1rem;background: url('{{site.checkbox}}') no-repeat;background-size: 7.71em 2.57em;background-position: -2.03em -.70em;cursor: pointer}
     #letter-form .voice-option input:checked, #pay-modal .pay-voice input:checked {background-position: -4.45em -.70em}
+    @media (max-width: 700px) {#envelope .envelope-caption {width: 15rem;height: 3rem}}

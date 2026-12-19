@@ -41,6 +41,10 @@
   </div>
   <button id="envelope" title="Write a letter to Santa Claus" aria-label="Write a letter to Santa Claus">
     <img src="{{site.envelope}}" alt="" draggable="false">
+    <svg class="envelope-caption" viewBox="0 0 320 64" aria-hidden="true" focusable="false">
+      <path id="envelope-caption-arc" d="M 12 54 Q 160 6 308 54" fill="none"/>
+      <text><textPath href="#envelope-caption-arc" startOffset="50%" text-anchor="middle">WRITE A LETTER TO SANTA</textPath></text>
+    </svg>
   </button>
   <canvas id="envelope-canvas" hidden></canvas>
   <video id="envelope-video" playsinline preload="auto" muted>

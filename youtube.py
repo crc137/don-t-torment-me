@@ -333,6 +333,7 @@ class Overlay:
         self.width = width
         self.height = height
         self.scale = height / self.BASE_HEIGHT
+        self.FPS = self.ALERT_FPS = max(1, int(STREAM.get("fps", 12)))
         self.tz = timezone
         self.lat = lat
         self.lon = lon
@@ -828,7 +829,7 @@ class Broadcast:
 
 def encoder_args(live, record, destinations=None):
     if live:
-        options = ["-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency","-pix_fmt", "yuv420p", "-b:v", "2500k", "-maxrate", "2500k", "-bufsize", "5000k","-g", "48", "-keyint_min", "48", "-sc_threshold", "0","-c:a", "aac", "-b:a", "160k"]
+        options = ["-c:v", "libx264", "-preset", str(STREAM.get("preset", "veryfast")), "-tune", "zerolatency","-pix_fmt", "yuv420p", "-b:v", str(STREAM.get("bitrate", "2500k")), "-maxrate", str(STREAM.get("bitrate", "2500k")), "-bufsize", str(STREAM.get("bitrate", "2500k")),"-g", "48", "-keyint_min", "48", "-sc_threshold", "0","-c:a", "aac", "-b:a", "160k"]
         if destinations and len(destinations) > 1:
             return options + ["-f", "tee", "|".join(f"[f=flv:onfail=ignore]{url}" for _, url in destinations)]
         return options + ["-f", "flv", destinations[0][1] if destinations else RTMP_URL]
