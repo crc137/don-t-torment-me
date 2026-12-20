@@ -388,7 +388,9 @@ class Handler(SimpleHTTPRequestHandler):
                     if broadcast.returncode != 0:
                         with open(STREAM_LOG, "a", encoding="utf-8") as log_file:
                             log_file.write("broadcast-start failed:\n" + (broadcast.stdout + broadcast.stderr).strip() + "\n")
-                        self.send_json(502, {"ok": False, "message": "YouTube broadcast could not be resumed. Stream was not started."})
+                        detail = (broadcast.stdout + broadcast.stderr).strip()[-500:]
+                        print("broadcast-start failed:", detail, flush=True)
+                        self.send_json(502, {"ok": False, "message": "YouTube broadcast could not be resumed. Stream was not started.", "log": detail})
                         return
                 except (OSError, subprocess.SubprocessError) as exc:
                     self.send_json(502, {"ok": False, "message": f"YouTube broadcast could not be checked: {exc}"})
