@@ -208,7 +208,6 @@ class MusicLibrary:
         return None
 
 class AudioMix:
-
     def __init__(self, chime_path, duck=.3, ramp=9600):
         self.chime = self.decode(chime_path)
         self.duck = duck
@@ -276,7 +275,6 @@ class AudioMix:
         return chunk
 
 class TextToSpeech:
-
     def __init__(self, base_url, directory, timeout=15):
         self.base_url = base_url.rstrip("/")
         self.directory = directory
@@ -695,7 +693,6 @@ class Overlay:
             time.sleep(600)
 
 class Donations:
-
     def __init__(self, url, cursor_path, overlay, poll=5, on_item=None):
         self.url = url
         self.cursor_path = cursor_path
@@ -751,8 +748,6 @@ class Donations:
             self.stop.wait(self.poll)
 
 class Broadcast:
-    """Creates, starts and ends the YouTube live broadcast through the Data API."""
-
     def __init__(self, directory, dry_run=False):
         self.directory = directory
         self.dry_run = dry_run
@@ -785,18 +780,11 @@ class Broadcast:
         if self.dry_run:
             log(f"DRY {method} {url}" + (f" {json.dumps(payload, ensure_ascii=False)}" if payload else ""))
             return {}
-        request = urllib.request.Request(
-            url,
-            data=json.dumps(payload).encode("utf-8") if payload is not None else None,
-            method=method,
-            headers={"Authorization": f"Bearer {self.access_token()}", "Content-Type": "application/json"},
-        )
+        request = urllib.request.Request(url,data=json.dumps(payload).encode("utf-8") if payload is not None else None,method=method,headers={"Authorization": f"Bearer {self.access_token()}", "Content-Type": "application/json"})
         with urllib.request.urlopen(request, timeout=20) as response:
             return json.loads(response.read().decode("utf-8") or "{}")
 
     def start(self, title):
-        # Reuse the saved broadcast after an app/process restart. Creating a
-        # new broadcast here resets YouTube's start time and creates a new VOD.
         state = self.load_state()
         if state.get("broadcast") and state.get("stream"):
             try:
@@ -809,8 +797,6 @@ class Broadcast:
                     broadcast = items[0]
                     lifecycle = (broadcast.get("status") or {}).get("lifeCycleStatus", "")
                     if lifecycle in ("created", "ready", "testing", "live"):
-                        # Re-bind only if needed; transition is idempotent only
-                        # for the current state, so do not issue it on live streams.
                         bound = (broadcast.get("contentDetails") or {}).get("boundStreamId")
                         if bound != state["stream"]:
                             self.api(
@@ -827,25 +813,13 @@ class Broadcast:
                 log(f"saved broadcast lookup failed; creating a new broadcast: {exc}")
 
         now = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
-        broadcast = self.api("POST", "/liveBroadcasts?part=snippet,status,contentDetails", {
-            "snippet": {"title": title, "scheduledStartTime": now},
-            "status": {"privacyStatus": "public", "selfDeclaredMadeForKids": False},
-        })
+        broadcast = self.api("POST", "/liveBroadcasts?part=snippet,status,contentDetails", {"snippet": {"title": title, "scheduledStartTime": now},"status": {"privacyStatus": "public", "selfDeclaredMadeForKids": False}})
         streams = (self.api("GET", "/liveStreams?part=id,cdn&mine=true") or {}).get("items") or []
-        stream = streams[0] if streams else self.api("POST", "/liveStreams?part=snippet,cdn,contentDetails,status", {
-            "snippet": {"title": title},
-            "cdn": {"frameRate": "variable", "ingestionType": "rtmp", "resolution": "variable"},
-            "contentDetails": {"isReusable": True},
-        })
+        stream = streams[0] if streams else self.api("POST", "/liveStreams?part=snippet,cdn,contentDetails,status", {"snippet": {"title": title},"cdn": {"frameRate": "variable", "ingestionType": "rtmp", "resolution": "variable"},"contentDetails": {"isReusable": True}})
         broadcast_id = broadcast.get("id") or ("<broadcast>" if self.dry_run else "")
         stream_id = stream.get("id") or ("<stream>" if self.dry_run else "")
         key = (stream.get("cdn") or {}).get("ingestionInfo", {}).get("streamName", state.get("key", ""))
-        new_state = {
-            "broadcast": broadcast_id,
-            "stream": stream_id,
-            "key": key,
-            "created_at": now,
-        }
+        new_state = {"broadcast": broadcast_id,"stream": stream_id,"key": key,"created_at": now}
         if not self.dry_run:
             self.save_state(new_state)
         if broadcast_id:
@@ -860,7 +834,6 @@ class Broadcast:
             raise RuntimeError("No broadcast to end: run --broadcast-start first.")
         result = self.api("POST", f"/liveBroadcasts/transition?part=status&broadcastStatus=complete&id={state['broadcast']}")
         if not self.dry_run:
-            # Keep an audit trail but prevent a later start from reusing a completed broadcast.
             state["last_completed_broadcast"] = state["broadcast"]
             state["broadcast"] = ""
             self.save_state(state)
@@ -871,21 +844,7 @@ def encoder_args(live, record, destinations=None):
     if live:
         fps = max(1, int(STREAM.get("output_fps", STREAM.get("fps", 12))))
         bitrate = str(STREAM.get("bitrate", "2500k"))
-        options = [
-            "-c:v", "libx264",
-            "-preset", str(STREAM.get("preset", "ultrafast")),
-            "-tune", "zerolatency",
-            "-pix_fmt", "yuv420p",
-            "-b:v", bitrate,
-            "-maxrate", bitrate,
-            "-bufsize", str(STREAM.get("bufsize", "4400k")),
-            # YouTube expects a keyframe about every two seconds.
-            "-g", str(fps * 2), "-keyint_min", str(fps * 2),
-            "-sc_threshold", "0",
-            "-threads", str(STREAM.get("threads", 0)),
-            "-c:a", "aac", "-b:a", str(STREAM.get("audio_bitrate", "128k")),
-            "-max_muxing_queue_size", "1024",
-        ]
+        options = ["-c:v", "libx264","-preset", str(STREAM.get("preset", "ultrafast")),"-tune", "zerolatency","-pix_fmt", "yuv420p","-b:v", bitrate,"-maxrate", bitrate,"-bufsize", str(STREAM.get("bufsize", "4400k")),"-g", str(fps * 2), "-keyint_min", str(fps * 2),"-sc_threshold", "0","-threads", str(STREAM.get("threads", 0)),"-c:a", "aac", "-b:a", str(STREAM.get("audio_bitrate", "128k")),"-max_muxing_queue_size", "1024"]
         if destinations and len(destinations) > 1:
             return options + ["-f", "tee", "|".join(f"[f=flv:onfail=ignore]{url}" for _, url in destinations)]
         return options + ["-flvflags", "no_duration_filesize", "-f", "flv", destinations[0][1] if destinations else RTMP_URL]
@@ -999,12 +958,7 @@ def main():
         command += ["-re"]
         if not args.live:
             log("recording in real time (use --fast to encode faster)")
-    command += [
-        "-thread_queue_size", str(STREAM.get("input_queue", 512)),
-        "-stream_loop", "-1", "-i", bg_path,
-        "-thread_queue_size", str(STREAM.get("input_queue", 512)),
-        "-f", "s16le", "-ar", str(SAMPLE_RATE), "-ac", str(CHANNELS), "-i", "pipe:0",
-    ]
+    command += ["-thread_queue_size", str(STREAM.get("input_queue", 512)),"-stream_loop", "-1", "-i", bg_path,"-thread_queue_size", str(STREAM.get("input_queue", 512)),"-f", "s16le", "-ar", str(SAMPLE_RATE), "-ac", str(CHANNELS), "-i", "pipe:0"]
     if overlay:
         command += ["-thread_queue_size", str(STREAM.get("input_queue", 512)), "-analyzeduration", "0", "-fpsprobesize", "0", "-f", "rawvideo", "-pixel_format", "rgba", "-video_size", f"{width}x{height}", "-framerate", str(overlay.FPS), "-i", overlay.fifo]
     if args.duration > 0:
@@ -1014,8 +968,6 @@ def main():
     else:
         command += ["-map", "0:v:0", "-map", "1:a:0"]
     if args.live:
-        # Keep the original (auto-detected) resolution, but reduce frame processing
-        # to a predictable cadence that matches the overlay renderer.
         command += ["-r", str(max(1, int(STREAM.get("output_fps", STREAM.get("fps", 12))))), "-fps_mode", "cfr"]
     command += encoder_args(args.live, args.record, destinations)
     line = " ".join(command)
