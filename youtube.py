@@ -5,6 +5,7 @@ import json
 import os
 import queue
 import random
+import signal
 import shutil
 import subprocess
 import sys
@@ -17,6 +18,11 @@ from collections import deque
 from datetime import datetime, timezone
 from urllib.parse import urlencode
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+try:
+    import psycopg as pg
+except ImportError:
+    import psycopg2 as pg
 
 BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 CONFIG_PATH = os.path.join(BASE_DIR, "config.json")
@@ -44,6 +50,62 @@ CONFIG = load_config(CONFIG_PATH)
 CDN = CONFIG.get("cdn", "https://cdn.coonlink.com/cloud/don-t-torment-me/")
 STREAM = CONFIG.get("stream") or {}
 SERVICES = CONFIG.get("services") or {}
+
+def stream_db_connection():
+    internal = os.environ.get("DATABASE_URL_INTERNAL_CREDENTIALS")
+    external = os.environ.get("DATABASE_URL_EXTERNAL_CREDENTIALS")
+    prefer_internal = os.environ.get("DATABASE_URL_PREFERENCE", "internal").strip().lower() == "internal"
+    urls = [internal, external] if prefer_internal else [external, internal]
+    error = None
+    for url in urls:
+        if not url:
+            continue
+        try:
+            return pg.connect(url, connect_timeout=5)
+        except pg.OperationalError as exc:
+            error = exc
+    if error:
+        raise error
+    raise RuntimeError("PostgreSQL is not configured.")
+
+def load_stream_state(directory):
+    con = stream_db_connection()
+    try:
+        with con.cursor() as cur:
+            cur.execute("CREATE TABLE IF NOT EXISTS stream_state (id SMALLINT PRIMARY KEY CHECK (id = 1), state JSONB NOT NULL)")
+            cur.execute("SELECT state FROM stream_state WHERE id = 1")
+            row = cur.fetchone()
+        con.commit()
+    except Exception:
+        con.rollback()
+        raise
+    finally:
+        con.close()
+    if row:
+        state = row[0]
+        if isinstance(state, str):
+            state = json.loads(state)
+        return state if isinstance(state, dict) else {}
+    try:
+        with open(os.path.join(directory, "broadcast.json"), encoding="utf-8") as handle:
+            state = json.load(handle)
+    except (OSError, ValueError):
+        state = {}
+    if state:
+        save_stream_state(state)
+    return state
+
+def save_stream_state(state):
+    con = stream_db_connection()
+    try:
+        with con.cursor() as cur:
+            cur.execute("INSERT INTO stream_state (id, state) VALUES (1, %s::jsonb) ON CONFLICT (id) DO UPDATE SET state = stream_state.state || EXCLUDED.state", (json.dumps(state, ensure_ascii=False),))
+        con.commit()
+    except Exception:
+        con.rollback()
+        raise
+    finally:
+        con.close()
 
 def absolute(value):
     return value if "://" in value else CDN + value
@@ -122,7 +184,7 @@ def parse_music_list(data):
     return files
 
 class MusicLibrary:
-    def __init__(self, cache_dir, refresh=30, shuffle=False, cdn=CDN, list_url=MUSIC_LIST_URL):
+    def __init__(self, cache_dir, refresh=30, shuffle=False, cdn=CDN, list_url=MUSIC_LIST_URL, state=None):
         self.cache_dir = cache_dir
         self.refresh = refresh
         self.shuffle = shuffle
@@ -130,7 +192,14 @@ class MusicLibrary:
         self.list_url = list_url
         self.cond = threading.Condition()
         self.files = []
-        self.queue = []
+        state = state or {}
+        saved_queue = state.get("queue")
+        self.queue = list(saved_queue) if isinstance(saved_queue, list) else []
+        self.resume_track = state.get("current_track") if isinstance(state.get("current_track"), str) else ""
+        try:
+            self.resume_position = max(0.0, float(state.get("track_position") or 0))
+        except (TypeError, ValueError):
+            self.resume_position = 0.0
         self.downloads = queue.Queue()
         self.queued = set()
         self.failed = set()
@@ -151,11 +220,16 @@ class MusicLibrary:
         with self.cond:
             added = [name for name in files if name not in self.files]
             self.files = files
+            self.queue = [name for name in self.queue if name in files and name != self.resume_track]
+            if self.resume_track and self.resume_track not in files:
+                self.resume_track = ""
+                self.resume_position = 0.0
             for name in added:
                 if name not in self.queued:
                     self.queued.add(name)
                     self.downloads.put(name)
-                self.queue.append(name)
+                if name != self.resume_track and name not in self.queue:
+                    self.queue.append(name)
             self.cond.notify_all()
         if added:
             log(f"new tracks: {', '.join(added)}")
@@ -191,6 +265,18 @@ class MusicLibrary:
     def next_track(self):
         with self.cond:
             while not self.stop.is_set():
+                if self.resume_track:
+                    if self.resume_track not in self.files:
+                        self.resume_track = ""
+                        self.resume_position = 0.0
+                    elif not self.is_ready(self.resume_track):
+                        return None
+                    else:
+                        name = self.resume_track
+                        position = self.resume_position
+                        self.resume_track = ""
+                        self.resume_position = 0.0
+                        return self.path(name), position
                 if not self.queue:
                     if not self.files:
                         return None
@@ -203,8 +289,12 @@ class MusicLibrary:
                     return None
                 name = ready[0]
                 self.queue.remove(name)
-                return self.path(name)
+                return self.path(name), 0.0
         return None
+
+    def pending_queue(self):
+        with self.cond:
+            return list(self.queue)
 
 class AudioMix:
     def __init__(self, chime_path, duck=.3, ramp=9600):
@@ -314,7 +404,7 @@ class TextToSpeech:
         return None
 
 class Overlay:
-    def __init__(self, directory, font_path, logo_path, frame_path, donation_path=None, alert_seconds=6, sound=None, width=1920, height=1080, lat=None, lon=None, city="", video_url="", day_one=None, timezone=None):
+    def __init__(self, directory, font_path, logo_path, frame_path, donation_path=None, alert_seconds=6, sound=None, width=1920, height=1080, lat=None, lon=None, city="", video_url="", day_one=None, timezone=None, started_at=None):
         self.font_path = font_path
         self.logo_path = logo_path
         self.frame_path = frame_path
@@ -335,6 +425,7 @@ class Overlay:
         self.city = city
         self.video_url = video_url
         self.day_one = day_one
+        self.started_at = started_at
         os.makedirs(directory, exist_ok=True)
         self.dir = directory
         self.fifo = os.path.join(directory, "overlay.pipe")
@@ -638,7 +729,7 @@ class Overlay:
             threading.Thread(target=self.subscribers_loop, daemon=True).start()
 
     def clock_loop(self):
-        started = datetime.now(self.tz)
+        started = self.started_at or datetime.now(self.tz)
         while True:
             now = datetime.now(self.tz)
             seconds = int((now - started).total_seconds())
@@ -755,13 +846,10 @@ class Broadcast:
         self.refresh_token = os.environ.get("YOUTUBE_REFRESH_TOKEN", "")
 
     def load_state(self):
-        try:
-            with open(self.state_path, encoding="utf-8") as handle:
-                return json.load(handle)
-        except (OSError, ValueError):
-            return {}
+        return load_stream_state(self.directory)
 
     def save_state(self, state):
+        save_stream_state(state)
         os.makedirs(self.directory, exist_ok=True)
         with open(self.state_path, "w", encoding="utf-8") as handle:
             json.dump(state, handle)
@@ -791,8 +879,9 @@ class Broadcast:
                     f"/liveBroadcasts?part=id,snippet,status,contentDetails&id={state['broadcast']}",
                 )
                 items = (existing or {}).get("items") or []
-                if items:
-                    broadcast = items[0]
+                if not items:
+                    raise RuntimeError("Saved YouTube broadcast was not found; refusing to create another.")
+                broadcast = items[0]
                     lifecycle = (broadcast.get("status") or {}).get("lifeCycleStatus", "")
                     if lifecycle in ("created", "ready", "testing", "live"):
                         bound = (broadcast.get("contentDetails") or {}).get("boundStreamId")
@@ -807,8 +896,9 @@ class Broadcast:
                         elif lifecycle == "testing":
                             self.api("POST", f"/liveBroadcasts/transition?part=status&broadcastStatus=live&id={state['broadcast']}")
                         return state
+                raise RuntimeError(f"Saved YouTube broadcast cannot be resumed (status: {lifecycle or 'unknown'}).")
             except (urllib.error.URLError, OSError, ValueError, KeyError) as exc:
-                log(f"saved broadcast lookup failed; creating a new broadcast: {exc}")
+                raise RuntimeError(f"Could not verify saved YouTube broadcast; refusing to create another: {exc}") from exc
 
         now = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
         broadcast = self.api("POST", "/liveBroadcasts?part=snippet,status,contentDetails", {"snippet": {"title": title, "scheduledStartTime": now},"status": {"privacyStatus": "public", "selfDeclaredMadeForKids": False}})
@@ -833,7 +923,7 @@ class Broadcast:
         result = self.api("POST", f"/liveBroadcasts/transition?part=status&broadcastStatus=complete&id={state['broadcast']}")
         if not self.dry_run:
             state["last_completed_broadcast"] = state["broadcast"]
-            state["broadcast"] = ""
+            state.update({"broadcast": "", "current_track": "", "track_position": 0.0, "queue": []})
             self.save_state(state)
         return state
 
@@ -914,8 +1004,9 @@ def main():
         log("broadcast started" if args.broadcast_start else "broadcast ended")
         return
     log("preparing background video")
+    stream_state = load_stream_state(cache_dir) if args.live else {}
     bg_path = download(BG_VIDEO_URL, os.path.join(cache_dir, "bg.mp4"))
-    library = MusicLibrary(cache_dir, refresh=args.refresh, shuffle=args.shuffle, cdn=args.cdn, list_url=args.music_list)
+    library = MusicLibrary(cache_dir, refresh=args.refresh, shuffle=args.shuffle, cdn=args.cdn, list_url=args.music_list, state=stream_state)
     for target in (library.watch, library.download_loop):
         threading.Thread(target=target, daemon=True).start()
 
@@ -938,7 +1029,14 @@ def main():
                 log(f"alert sound: {exc}")
             tts = TextToSpeech(TTS_URL, os.path.join(cache_dir, "tts"), timeout=args.tts_timeout)
             width, height = probe_size(bg_path)
-            overlay = Overlay(os.path.join(cache_dir, "overlay"), font_path, logo_path, frame_path, donation_path=donation_path, alert_seconds=args.alert_seconds, sound=sound, width=width, height=height, lat=args.lat, lon=args.lon, city=args.city, video_url=args.youtube_video, day_one=day_one, timezone=tz)
+            started_at = None
+            created_at = stream_state.get("created_at")
+            if isinstance(created_at, str):
+                try:
+                    started_at = datetime.fromisoformat(created_at.replace("Z", "+00:00")).astimezone(tz)
+                except ValueError:
+                    pass
+            overlay = Overlay(os.path.join(cache_dir, "overlay"), font_path, logo_path, frame_path, donation_path=donation_path, alert_seconds=args.alert_seconds, sound=sound, width=width, height=height, lat=args.lat, lon=args.lon, city=args.city, video_url=args.youtube_video, day_one=day_one, timezone=tz, started_at=started_at)
             overlay.start()
         except (urllib.error.URLError, OSError) as exc:
             overlay = None
@@ -955,7 +1053,10 @@ def main():
         command += ["-re"]
         if not args.live:
             log("recording in real time (use --fast to encode faster)")
-    command += ["-thread_queue_size", str(STREAM.get("input_queue", 512)),"-stream_loop", "-1", "-i", bg_path,"-thread_queue_size", str(STREAM.get("input_queue", 512)),"-f", "s16le", "-ar", str(SAMPLE_RATE), "-ac", str(CHANNELS), "-i", "pipe:0"]
+    command += ["-thread_queue_size", str(STREAM.get("input_queue", 512)), "-stream_loop", "-1", "-i", bg_path, "-thread_queue_size", str(STREAM.get("input_queue", 512))]
+    if args.live:
+        command += ["-re"]
+    command += ["-f", "s16le", "-ar", str(SAMPLE_RATE), "-ac", str(CHANNELS), "-i", "pipe:0"]
     if overlay:
         command += ["-thread_queue_size", str(STREAM.get("input_queue", 512)), "-analyzeduration", "0", "-fpsprobesize", "0", "-f", "rawvideo", "-pixel_format", "rgba", "-video_size", f"{width}x{height}", "-framerate", str(overlay.FPS), "-i", overlay.fifo]
     if args.duration > 0:
@@ -1010,11 +1111,34 @@ def main():
         threading.Thread(target=fake_alert, daemon=True).start()
 
     silence = bytes(SAMPLE_RATE * CHANNELS * 2 // 4)
+    playback_state = {"current_track": stream_state.get("current_track", ""), "track_position": max(0.0, float(stream_state.get("track_position") or 0)), "queue": library.pending_queue()}
+    playback_lock = threading.Lock()
+    checkpoint_lock = threading.Lock()
+    checkpoint_stop = threading.Event()
+
+    def save_playback_state():
+        with checkpoint_lock:
+            with playback_lock:
+                state = dict(playback_state)
+            state["queue"] = library.pending_queue()
+            save_stream_state(state)
+
+    def checkpoint_playback():
+        while not checkpoint_stop.wait(5):
+            try:
+                save_playback_state()
+            except Exception as exc:
+                log(f"playback checkpoint: {exc}")
+
+    checkpoint_thread = None
+    if args.live:
+        checkpoint_thread = threading.Thread(target=checkpoint_playback, daemon=True)
+        checkpoint_thread.start()
 
     def feed_audio():
         while not library.stop.is_set() and process.poll() is None:
-            track = library.next_track()
-            if not track:
+            selected = library.next_track()
+            if not selected:
                 try:
                     process.stdin.write(silence)
                     process.stdin.flush()
@@ -1022,7 +1146,22 @@ def main():
                     return
                 time.sleep(.25)
                 continue
-            decoder = subprocess.Popen(["ffmpeg", "-v", "error", "-i", track, "-f", "s16le", "-acodec", "pcm_s16le","-ar", str(SAMPLE_RATE), "-ac", str(CHANNELS), "-"],stdout=subprocess.PIPE)
+            track, start_position = selected
+            track_name = os.path.basename(track)
+            position = start_position
+            if args.live:
+                with playback_lock:
+                    playback_state.update({"current_track": track_name, "track_position": position})
+                try:
+                    save_playback_state()
+                except Exception as exc:
+                    log(f"playback checkpoint: {exc}")
+            decoder_args = ["ffmpeg", "-v", "error"]
+            if start_position > 0:
+                decoder_args += ["-ss", f"{start_position:.3f}"]
+            decoder_args += ["-i", track, "-f", "s16le", "-acodec", "pcm_s16le", "-ar", str(SAMPLE_RATE), "-ac", str(CHANNELS), "-"]
+            decoder = subprocess.Popen(decoder_args, stdout=subprocess.PIPE)
+            track_finished = False
             try:
                 while True:
                     chunk = decoder.stdout.read(CHUNK)
@@ -1035,6 +1174,11 @@ def main():
                     else:
                         process.stdin.write(chunk)
                     process.stdin.flush()
+                    position += len(chunk) / (SAMPLE_RATE * CHANNELS * 2)
+                    if args.live:
+                        with playback_lock:
+                            playback_state["track_position"] = position
+                track_finished = True
                 log(f"played {os.path.basename(track)}")
             except (BrokenPipeError, ValueError):
                 pass
@@ -1043,14 +1187,30 @@ def main():
                     decoder.kill()
                 decoder.stdout.close()
                 decoder.wait()
+                track_finished = track_finished and decoder.returncode == 0
+            if args.live and track_finished:
+                with playback_lock:
+                    playback_state.update({"current_track": "", "track_position": 0.0})
+                try:
+                    save_playback_state()
+                except Exception as exc:
+                    log(f"playback checkpoint: {exc}")
 
-    threading.Thread(target=feed_audio, daemon=True).start()
+    audio_thread = threading.Thread(target=feed_audio, daemon=True)
+    audio_thread.start()
 
+    def handle_sigterm(signum, frame):
+        raise KeyboardInterrupt
+
+    signal.signal(signal.SIGTERM, handle_sigterm)
     try:
         process.wait()
     except KeyboardInterrupt:
         log("stopping")
     finally:
+        checkpoint_stop.set()
+        if checkpoint_thread:
+            checkpoint_thread.join(timeout=2)
         library.stop.set()
         if overlay:
             overlay.stopping.set()
@@ -1063,6 +1223,12 @@ def main():
         if process.poll() is None:
             process.terminate()
         process.wait()
+        audio_thread.join(timeout=5)
+        if args.live:
+            try:
+                save_playback_state()
+            except Exception as exc:
+                log(f"playback checkpoint: {exc}")
 
     if not args.live:
         log(f"saved {args.record}")
