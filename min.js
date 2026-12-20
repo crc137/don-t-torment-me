@@ -389,6 +389,7 @@
               paidCheckout = result.id;
               paidVoice = true;
               status.textContent = 'Paid.';
+              setTimeout(() => { box.hidden = true; }, 800);
               form.requestSubmit();
             });
           },
@@ -434,7 +435,8 @@
       box.id = 'pay-inline';
       box.hidden = true;
       box.innerHTML = '<div id="sumup-card"></div><p id="pay-status"></p>';
-      voiceOption.after(box);
+      document.body.appendChild(box);
+      box.addEventListener('click', (event) => { if (event.target === box) { voiceOption.querySelector('input').checked = false; closePayment(); } });
       voiceOption.querySelector('input').addEventListener('change', (event) => {
         if (event.target.checked) openPayment();
         else closePayment();
