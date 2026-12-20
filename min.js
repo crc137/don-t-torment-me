@@ -323,7 +323,10 @@
     let paidCheckout = '';
     let paidVoice = false;
 
-    let payModal = null;
+    let payMin = 1;
+    let payVoicePrice = 0;
+    let payWidget = null;
+    let payCheckout = '';
 
     function loadSumupSdk() {
       if (window.SumupCard) return Promise.resolve();
@@ -350,68 +353,77 @@
         .catch(() => false);
     }
 
-    function showPayModal(minAmount, voicePrice, voiceChecked = false) {
-      if (payModal) return;
-      payModal = document.createElement('div');
-      payModal.id = 'pay-modal';
-      payModal.innerHTML = '<div class="pay-panel"><button type="button" class="pay-close" aria-label="Close">×</button><p>Pay to send your letter now.</p><label class="pay-amount">Amount (€) <input type="number" min="' + minAmount + '" step="0.01" value="' + minAmount + '"></label><label class="pay-voice"><input type="checkbox"> Voice my letter on stream (+€' + Number(voicePrice).toFixed(2) + ')</label><button type="button" class="primary" data-role="pay"></button><div id="sumup-card"></div></div>';
-      document.body.append(payModal);
-      const message = payModal.querySelector('p');
-      const pay = payModal.querySelector('[data-role="pay"]');
-      const amountInput = payModal.querySelector('.pay-amount input');
-      const voiceInput = payModal.querySelector('.pay-voice input');
-      voiceInput.checked = voiceChecked;
-      const total = () => Math.round((Math.max(minAmount, Number(amountInput.value) || 0) + (voiceInput.checked ? voicePrice : 0)) * 100) / 100;
-      const refresh = () => { pay.textContent = `Pay €${total().toFixed(2)} and send now`; };
-      amountInput.addEventListener('input', refresh);
-      voiceInput.addEventListener('change', refresh);
-      refresh();
-      const close = () => { payModal.remove(); payModal = null; };
-      payModal.querySelector('.pay-close').addEventListener('click', close);
-      payModal.addEventListener('click', (event) => { if (event.target === payModal) close(); });
-      pay.addEventListener('click', async () => {
-        pay.disabled = true;
-        message.textContent = 'Creating checkout...';
-        try {
-          await loadSumupSdk();
-          const response = await fetch('/api/checkout', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({amount: total(), description: 'Santa letter'})});
-          const result = await response.json().catch(() => ({}));
-          if (!result.id) throw new Error(result.message || 'checkout failed');
-          message.textContent = 'Enter your card details.';
-          SumupCard.mount({id: 'sumup-card', checkoutId: result.id, onResponse(type, body) {
-            const status = body && typeof body === 'object' && 'status' in body ? String(body.status || '') : '';
+    async function openPayment() {
+      if (paidCheckout) return;
+      const box = document.getElementById('pay-inline');
+      if (!box) return;
+      box.hidden = false;
+      if (payWidget) return;
+      const status = document.getElementById('pay-status');
+      status.textContent = 'Creating checkout...';
+      try {
+        await loadSumupSdk();
+        const amount = Math.round((payMin + payVoicePrice) * 100) / 100;
+        const response = await fetch('/api/checkout', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({amount, description: 'Santa letter with voice'})});
+        const result = await response.json().catch(() => ({}));
+        if (!result.id) throw new Error(result.message || 'checkout failed');
+        payCheckout = result.id;
+        status.textContent = '';
+        payWidget = SumupCard.mount({
+          id: 'sumup-card', checkoutId: result.id, amount: amount.toFixed(2), currency: 'EUR', locale: 'en-GB',
+          onResponse(type) {
             if (type !== 'success') {
-              message.textContent = `Payment: ${type}${status ? ' (' + status + ')' : ''}`;
-              pay.disabled = false;
+              if (type === 'fail' || type === 'error') status.textContent = `Payment: ${type}`;
               return;
             }
-            paidCheckout = result.id;
-            paidVoice = voiceInput.checked;
-            message.textContent = 'Checking the payment...';
+            status.textContent = 'Checking the payment...';
             waitForPaid(result.id).then((ok) => {
               if (!ok) {
-                message.textContent = 'Payment is still processing. Press Send again in a minute.';
-                pay.disabled = false;
+                status.textContent = 'Payment is still processing, try again in a minute.';
                 return;
               }
-              close();
+              paidCheckout = result.id;
+              paidVoice = true;
+              status.textContent = 'Paid.';
               form.requestSubmit();
             });
-          }});
-        } catch {
-          message.textContent = 'Payment is unavailable right now.';
-          pay.disabled = false;
-        }
-      });
+          },
+        });
+      } catch {
+        status.textContent = 'Payment is unavailable right now.';
+        box.hidden = true;
+      }
+    }
+
+    function closePayment() {
+      if (payWidget) {
+        try { payWidget.unmount(); } catch {}
+        payWidget = null;
+        payCheckout = '';
+      }
+      const box = document.getElementById('pay-inline');
+      if (box) box.hidden = true;
     }
 
     let voiceOption = null;
     fetch('/api/load').then((response) => response.json()).then((load) => {
-      if (!load || !load.voice_price) return;
+      if (!load) return;
+      payMin = Number(load.min_amount) || 1;
+      payVoicePrice = Number(load.voice_price) || 0;
+      if (!payVoicePrice) return;
       voiceOption = document.createElement('label');
       voiceOption.className = 'voice-option';
-      voiceOption.innerHTML = `<input type="checkbox"> Voice it on stream (+€${Number(load.voice_price).toFixed(2)})`;
+      voiceOption.innerHTML = `<input type="checkbox"> Voice it on stream (+€${payVoicePrice.toFixed(2)})`;
       form.querySelector('.letter-actions').before(voiceOption);
+      const box = document.createElement('div');
+      box.id = 'pay-inline';
+      box.hidden = true;
+      box.innerHTML = '<div id="sumup-card"></div><p id="pay-status"></p>';
+      voiceOption.after(box);
+      voiceOption.querySelector('input').addEventListener('change', (event) => {
+        if (event.target.checked) openPayment();
+        else closePayment();
+      });
     }).catch(() => {});
 
     const wishField = form.querySelector('textarea[name="wish"]');
@@ -427,8 +439,8 @@
       const wishInput = form.querySelector('textarea[name="wish"]');
       const wantsVoice = Boolean(voiceOption && voiceOption.querySelector('input').checked);
       if (!paidCheckout && wantsVoice) {
-        const load = await fetch('/api/load').then((response) => response.json()).catch(() => ({}));
-        showPayModal(load.min_amount || 1, load.voice_price || 0, true);
+        openPayment();
+        showToast('Complete the payment below first.', true);
         return;
       }
       const captcha = typeof turnstile !== 'undefined' ? (turnstile.getResponse() || '') : '';
