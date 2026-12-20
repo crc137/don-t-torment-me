@@ -1201,9 +1201,15 @@ def main():
             except (BrokenPipeError, ValueError):
                 pass
             finally:
-                if decoder.poll() is None:
-                    decoder.kill()
                 decoder.stdout.close()
+                if decoder.poll() is None:
+                    if track_finished:
+                        try:
+                            decoder.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            decoder.kill()
+                    else:
+                        decoder.kill()
                 decoder.wait()
                 track_finished = track_finished and decoder.returncode == 0
             if args.live and track_finished:
