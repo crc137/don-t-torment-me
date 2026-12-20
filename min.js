@@ -329,7 +329,7 @@
     let payCheckout = '';
 
     function loadSumupSdk() {
-      if (window.SumupCard) return Promise.resolve();
+      if (window.SumUpCard) return Promise.resolve();
       if (!window.sumupSdkPromise) {
         window.sumupSdkPromise = new Promise((resolve, reject) => {
           const script = document.createElement('script');
@@ -371,7 +371,7 @@
         status.textContent = '';
         const savePay = () => { try { sessionStorage.setItem('payCheckout', JSON.stringify({id: result.id, name: form.querySelector('input[name="name"]').value, wish: form.querySelector('textarea[name="wish"]').value})); } catch {} };
         savePay();
-        payWidget = SumupCard.mount({
+        payWidget = SumUpCard.mount({
           id: 'sumup-card', checkoutId: result.id, amount: amount.toFixed(2), currency: 'EUR', locale: 'en-GB',
           onResponse(type) {
             if (type === 'auth-screen') savePay();
