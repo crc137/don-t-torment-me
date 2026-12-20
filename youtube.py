@@ -54,7 +54,10 @@ SERVICES = CONFIG.get("services") or {}
 def stream_db_connection():
     internal = os.environ.get("DATABASE_URL_INTERNAL_CREDENTIALS")
     external = os.environ.get("DATABASE_URL_EXTERNAL_CREDENTIALS")
-    prefer_internal = os.environ.get("DATABASE_URL_PREFERENCE", "internal").strip().lower() == "internal"
+    prefer_internal = (
+        os.environ.get("DATABASE_URL_PREFERENCE", "internal").strip().lower()
+        == "internal"
+    )
     urls = [internal, external] if prefer_internal else [external, internal]
     error = None
     for url in urls:
@@ -72,7 +75,11 @@ def load_stream_state(directory):
     con = stream_db_connection()
     try:
         with con.cursor() as cur:
-            cur.execute("CREATE TABLE IF NOT EXISTS stream_state (""id SMALLINT PRIMARY KEY CHECK (id = 1), ""state JSONB NOT NULL)")
+            cur.execute(
+                "CREATE TABLE IF NOT EXISTS stream_state ("
+                "id SMALLINT PRIMARY KEY CHECK (id = 1), "
+                "state JSONB NOT NULL)"
+            )
             cur.execute("SELECT state FROM stream_state WHERE id = 1")
             row = cur.fetchone()
         con.commit()
@@ -87,7 +94,8 @@ def load_stream_state(directory):
             state = json.loads(state)
         return state if isinstance(state, dict) else {}
     try:
-        with open(os.path.join(directory, "broadcast.json"), encoding="utf-8") as handle:
+        state_path = os.path.join(directory, "broadcast.json")
+        with open(state_path, encoding="utf-8") as handle:
             state = json.load(handle)
     except (OSError, ValueError):
         state = {}
@@ -99,7 +107,13 @@ def save_stream_state(state):
     con = stream_db_connection()
     try:
         with con.cursor() as cur:
-            cur.execute("INSERT INTO stream_state (id, state) ""VALUES (1, %s::jsonb) ""ON CONFLICT (id) DO UPDATE ""SET state = stream_state.state || EXCLUDED.state",(json.dumps(state, ensure_ascii=False),))
+            cur.execute(
+                "INSERT INTO stream_state (id, state) "
+                "VALUES (1, %s::jsonb) "
+                "ON CONFLICT (id) DO UPDATE "
+                "SET state = stream_state.state || EXCLUDED.state",
+                (json.dumps(state, ensure_ascii=False),),
+            )
         con.commit()
     except Exception:
         con.rollback()
@@ -184,7 +198,10 @@ def parse_music_list(data):
     return files
 
 class MusicLibrary:
-    def __init__(self, cache_dir, refresh=30, shuffle=False, cdn=CDN, list_url=MUSIC_LIST_URL, state=None):
+    def __init__(
+        self, cache_dir, refresh=30, shuffle=False, cdn=CDN,
+        list_url=MUSIC_LIST_URL, state=None
+    ):
         self.cache_dir = cache_dir
         self.refresh = refresh
         self.shuffle = shuffle
@@ -194,12 +211,19 @@ class MusicLibrary:
         self.files = []
         state = state or {}
         saved_queue = state.get("queue")
-        self.queue = [name for name in saved_queue if isinstance(name, str)] if isinstance(saved_queue, list) else []
+        self.queue = (
+            [name for name in saved_queue if isinstance(name, str)]
+            if isinstance(saved_queue, list) else []
+        )
         saved_files = state.get("files")
         self.known_files = set(saved_files) if isinstance(saved_files, list) else set()
-        self.resume_track = state.get("current_track") if isinstance(state.get("current_track"), str) else ""
+        current_track = state.get("current_track")
+        self.resume_track = current_track if isinstance(current_track, str) else ""
+        self.list_loaded = False
         try:
-            self.resume_position = max(0.0, float(state.get("track_position") or 0))
+            self.resume_position = max(
+                0.0, float(state.get("track_position") or 0)
+            )
         except (TypeError, ValueError):
             self.resume_position = 0.0
         self.downloads = queue.Queue()
@@ -221,10 +245,16 @@ class MusicLibrary:
             return
         with self.cond:
             added = [name for name in files if name not in self.files]
-            new_tracks = [name for name in files if name not in self.known_files]
+            new_tracks = [
+                name for name in files if name not in self.known_files
+            ]
             self.files = files
+            self.list_loaded = True
             self.known_files = set(files)
-            self.queue = [name for name in self.queue if name in files and name != self.resume_track]
+            self.queue = [
+                name for name in self.queue
+                if name in files and name != self.resume_track
+            ]
             if self.resume_track and self.resume_track not in files:
                 self.resume_track = ""
                 self.resume_position = 0.0
@@ -271,6 +301,8 @@ class MusicLibrary:
         with self.cond:
             while not self.stop.is_set():
                 if self.resume_track:
+                    if not self.list_loaded:
+                        return None
                     if self.resume_track not in self.files:
                         self.resume_track = ""
                         self.resume_position = 0.0
@@ -928,7 +960,8 @@ class Broadcast:
         result = self.api("POST", f"/liveBroadcasts/transition?part=status&broadcastStatus=complete&id={state['broadcast']}")
         if not self.dry_run:
             state["last_completed_broadcast"] = state["broadcast"]
-            state.update({"broadcast": "", "current_track": "", "track_position": 0.0, "queue": []})
+            state.update({"broadcast": "", "stream": ""})
+            state.update({"current_track": "", "track_position": 0.0, "queue": []})
             self.save_state(state)
         return state
 
