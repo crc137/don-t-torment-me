@@ -12,6 +12,7 @@
     
     const video = document.getElementById('bg-video');
     const CDN = "{{cdn}}"
+    const SUMUP_SDK = '{{sumup.sdk}}';
     const V = '?v=' + Date.now();
     const loader = document.getElementById('loader');
     const loadImg = f => new Promise(r => { const i = new Image(); i.src = CDN + f; i.decode ? i.decode().then(r, r) : (i.onload = i.onerror = r); });
@@ -119,9 +120,7 @@
         if (localSpent) goToSecondPage();
       }
     }
-    let pendingPayment = null;
-    try { pendingPayment = JSON.parse(sessionStorage.getItem('pending_payment') || 'null'); } catch {}
-    if (!pendingPayment) checkSpent();
+    checkSpent();
 
     function drawKeyedFrame() {
       const w = envelopeCanvas.width, h = envelopeCanvas.height;
@@ -324,6 +323,88 @@
     let paidCheckout = '';
     let paidVoice = false;
 
+    let payModal = null;
+
+    function loadSumupSdk() {
+      if (window.SumupCard) return Promise.resolve();
+      if (!window.sumupSdkPromise) {
+        window.sumupSdkPromise = new Promise((resolve, reject) => {
+          const script = document.createElement('script');
+          script.src = SUMUP_SDK;
+          script.onload = resolve;
+          script.onerror = reject;
+          document.head.appendChild(script);
+        });
+      }
+      return window.sumupSdkPromise;
+    }
+
+    function waitForPaid(checkoutId, attempts = 8) {
+      return fetch('/api/checkout?id=' + encodeURIComponent(checkoutId))
+        .then((response) => response.json())
+        .then((check) => {
+          if (check.status === 'PAID') return true;
+          if (attempts <= 1 || (check.status && check.status !== 'PENDING')) return false;
+          return new Promise((resolve) => setTimeout(resolve, 2000)).then(() => waitForPaid(checkoutId, attempts - 1));
+        })
+        .catch(() => false);
+    }
+
+    function showPayModal(minAmount, voicePrice, voiceChecked = false) {
+      if (payModal) return;
+      payModal = document.createElement('div');
+      payModal.id = 'pay-modal';
+      payModal.innerHTML = '<div class="pay-panel"><button type="button" class="pay-close" aria-label="Close">×</button><p>Pay to send your letter now.</p><label class="pay-amount">Amount (€) <input type="number" min="' + minAmount + '" step="0.01" value="' + minAmount + '"></label><label class="pay-voice"><input type="checkbox"> Voice my letter on stream (+€' + Number(voicePrice).toFixed(2) + ')</label><button type="button" class="primary" data-role="pay"></button><div id="sumup-card"></div></div>';
+      document.body.append(payModal);
+      const message = payModal.querySelector('p');
+      const pay = payModal.querySelector('[data-role="pay"]');
+      const amountInput = payModal.querySelector('.pay-amount input');
+      const voiceInput = payModal.querySelector('.pay-voice input');
+      voiceInput.checked = voiceChecked;
+      const total = () => Math.round((Math.max(minAmount, Number(amountInput.value) || 0) + (voiceInput.checked ? voicePrice : 0)) * 100) / 100;
+      const refresh = () => { pay.textContent = `Pay €${total().toFixed(2)} and send now`; };
+      amountInput.addEventListener('input', refresh);
+      voiceInput.addEventListener('change', refresh);
+      refresh();
+      const close = () => { payModal.remove(); payModal = null; };
+      payModal.querySelector('.pay-close').addEventListener('click', close);
+      payModal.addEventListener('click', (event) => { if (event.target === payModal) close(); });
+      pay.addEventListener('click', async () => {
+        pay.disabled = true;
+        message.textContent = 'Creating checkout...';
+        try {
+          await loadSumupSdk();
+          const response = await fetch('/api/checkout', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({amount: total(), description: 'Santa letter'})});
+          const result = await response.json().catch(() => ({}));
+          if (!result.id) throw new Error(result.message || 'checkout failed');
+          message.textContent = 'Enter your card details.';
+          SumupCard.mount({id: 'sumup-card', checkoutId: result.id, onResponse(type, body) {
+            const status = body && typeof body === 'object' && 'status' in body ? String(body.status || '') : '';
+            if (type !== 'success') {
+              message.textContent = `Payment: ${type}${status ? ' (' + status + ')' : ''}`;
+              pay.disabled = false;
+              return;
+            }
+            paidCheckout = result.id;
+            paidVoice = voiceInput.checked;
+            message.textContent = 'Checking the payment...';
+            waitForPaid(result.id).then((ok) => {
+              if (!ok) {
+                message.textContent = 'Payment is still processing. Press Send again in a minute.';
+                pay.disabled = false;
+                return;
+              }
+              close();
+              form.requestSubmit();
+            });
+          }});
+        } catch {
+          message.textContent = 'Payment is unavailable right now.';
+          pay.disabled = false;
+        }
+      });
+    }
+
     let voiceOption = null;
     fetch('/api/load').then((response) => response.json()).then((load) => {
       if (!load || !load.voice_price) return;
@@ -346,17 +427,8 @@
       const wishInput = form.querySelector('textarea[name="wish"]');
       const wantsVoice = Boolean(voiceOption && voiceOption.querySelector('input').checked);
       if (!paidCheckout && wantsVoice) {
-        try {
-          const load = await fetch('/api/load').then((response) => response.json());
-          const amount = Math.round(((load.min_amount || 1) + (load.voice_price || 0)) * 100) / 100;
-          const response = await fetch('/api/checkout', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({amount, description: 'Santa letter with voice'})});
-          const result = await response.json().catch(() => ({}));
-          if (!result.url) throw new Error(result.message || 'checkout failed');
-          sessionStorage.setItem('pending_payment', JSON.stringify({name: nameInput.value, wish: wishInput.value, voice: true, checkout: result.id}));
-          location.href = result.url;
-        } catch {
-          showToast('Payment is unavailable right now.', true);
-        }
+        const load = await fetch('/api/load').then((response) => response.json()).catch(() => ({}));
+        showPayModal(load.min_amount || 1, load.voice_price || 0, true);
         return;
       }
       const captcha = typeof turnstile !== 'undefined' ? (turnstile.getResponse() || '') : '';
@@ -527,24 +599,6 @@
     }
 
     addEventListener('pageshow', (event) => {if (event.persisted) checkSpent();});
-
-    (async () => {
-      if (!pendingPayment) return;
-      const pending = pendingPayment;
-      pendingPayment = null;
-      try { sessionStorage.removeItem('pending_payment'); } catch {}
-      if (new URLSearchParams(location.search).has('payment')) history.replaceState({}, '', location.pathname);
-      form.querySelector('input[name="name"]').value = pending.name || '';
-      form.querySelector('textarea[name="wish"]').value = pending.wish || '';
-      const check = await fetch('/api/checkout?id=' + encodeURIComponent(pending.checkout)).then((response) => response.json()).catch(() => ({}));
-      if (check.status === 'PAID') {
-        paidCheckout = pending.checkout;
-        paidVoice = Boolean(pending.voice);
-        form.requestSubmit();
-      } else {
-        showToast('Payment was not completed.', true);
-      }
-    })();
 
     addEventListener('resize', measure);
     addEventListener('load', () => {
