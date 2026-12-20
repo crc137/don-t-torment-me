@@ -795,6 +795,37 @@ class Broadcast:
             return json.loads(response.read().decode("utf-8") or "{}")
 
     def start(self, title):
+        # Reuse the saved broadcast after an app/process restart. Creating a
+        # new broadcast here resets YouTube's start time and creates a new VOD.
+        state = self.load_state()
+        if state.get("broadcast") and state.get("stream"):
+            try:
+                existing = self.api(
+                    "GET",
+                    f"/liveBroadcasts?part=id,snippet,status,contentDetails&id={state['broadcast']}",
+                )
+                items = (existing or {}).get("items") or []
+                if items:
+                    broadcast = items[0]
+                    lifecycle = (broadcast.get("status") or {}).get("lifeCycleStatus", "")
+                    if lifecycle in ("created", "ready", "testing", "live"):
+                        # Re-bind only if needed; transition is idempotent only
+                        # for the current state, so do not issue it on live streams.
+                        bound = (broadcast.get("contentDetails") or {}).get("boundStreamId")
+                        if bound != state["stream"]:
+                            self.api(
+                                "POST",
+                                f"/liveBroadcasts/bind?part=id,contentDetails&id={state['broadcast']}&streamId={state['stream']}",
+                            )
+                        if lifecycle in ("created", "ready"):
+                            self.api("POST", f"/liveBroadcasts/transition?part=status&broadcastStatus=testing&id={state['broadcast']}")
+                            self.api("POST", f"/liveBroadcasts/transition?part=status&broadcastStatus=live&id={state['broadcast']}")
+                        elif lifecycle == "testing":
+                            self.api("POST", f"/liveBroadcasts/transition?part=status&broadcastStatus=live&id={state['broadcast']}")
+                        return state
+            except (urllib.error.URLError, OSError, ValueError, KeyError) as exc:
+                log(f"saved broadcast lookup failed; creating a new broadcast: {exc}")
+
         now = datetime.now(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
         broadcast = self.api("POST", "/liveBroadcasts?part=snippet,status,contentDetails", {
             "snippet": {"title": title, "scheduledStartTime": now},
@@ -808,21 +839,31 @@ class Broadcast:
         })
         broadcast_id = broadcast.get("id") or ("<broadcast>" if self.dry_run else "")
         stream_id = stream.get("id") or ("<stream>" if self.dry_run else "")
-        key = (stream.get("cdn") or {}).get("ingestionInfo", {}).get("streamName", "")
-        state = {"broadcast": broadcast_id, "stream": stream_id, "key": key}
+        key = (stream.get("cdn") or {}).get("ingestionInfo", {}).get("streamName", state.get("key", ""))
+        new_state = {
+            "broadcast": broadcast_id,
+            "stream": stream_id,
+            "key": key,
+            "created_at": now,
+        }
         if not self.dry_run:
-            self.save_state(state)
+            self.save_state(new_state)
         if broadcast_id:
             self.api("POST", f"/liveBroadcasts/bind?part=id,contentDetails&id={broadcast_id}&streamId={stream_id}")
             self.api("POST", f"/liveBroadcasts/transition?part=status&broadcastStatus=testing&id={broadcast_id}")
             self.api("POST", f"/liveBroadcasts/transition?part=status&broadcastStatus=live&id={broadcast_id}")
-        return state
+        return new_state
 
     def end(self):
         state = self.load_state()
         if not state.get("broadcast"):
             raise RuntimeError("No broadcast to end: run --broadcast-start first.")
-        self.api("POST", f"/liveBroadcasts/transition?part=status&broadcastStatus=complete&id={state['broadcast']}")
+        result = self.api("POST", f"/liveBroadcasts/transition?part=status&broadcastStatus=complete&id={state['broadcast']}")
+        if not self.dry_run:
+            # Keep an audit trail but prevent a later start from reusing a completed broadcast.
+            state["last_completed_broadcast"] = state["broadcast"]
+            state["broadcast"] = ""
+            self.save_state(state)
         return state
 
 def encoder_args(live, record, destinations=None):
