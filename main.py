@@ -432,7 +432,6 @@ class Handler(SimpleHTTPRequestHandler):
                     pass
                 self.send_json(200, {"ok": True})
 
-
     def templated_path(self):
         path = self.translate_path(urlparse(self.path).path)
         if os.path.isdir(path):
