@@ -429,10 +429,6 @@ class Handler(SimpleHTTPRequestHandler):
                     os.remove(STREAM_PID)
                 except OSError:
                     pass
-                try:
-                    subprocess.run([sys.executable, script, "--broadcast-end"], cwd=ROOT, capture_output=True, timeout=120)
-                except (OSError, subprocess.SubprocessError):
-                    pass
                 self.send_json(200, {"ok": True})
 
     def templated_path(self):
