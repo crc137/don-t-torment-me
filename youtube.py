@@ -75,11 +75,7 @@ def load_stream_state(directory):
     con = stream_db_connection()
     try:
         with con.cursor() as cur:
-            cur.execute(
-                "CREATE TABLE IF NOT EXISTS stream_state ("
-                "id SMALLINT PRIMARY KEY CHECK (id = 1), "
-                "state JSONB NOT NULL)"
-            )
+            cur.execute("CREATE TABLE IF NOT EXISTS stream_state (""id SMALLINT PRIMARY KEY CHECK (id = 1), ""state JSONB NOT NULL)")
             cur.execute("SELECT state FROM stream_state WHERE id = 1")
             row = cur.fetchone()
         con.commit()
@@ -107,13 +103,7 @@ def save_stream_state(state):
     con = stream_db_connection()
     try:
         with con.cursor() as cur:
-            cur.execute(
-                "INSERT INTO stream_state (id, state) "
-                "VALUES (1, %s::jsonb) "
-                "ON CONFLICT (id) DO UPDATE "
-                "SET state = stream_state.state || EXCLUDED.state",
-                (json.dumps(state, ensure_ascii=False),),
-            )
+            cur.execute("INSERT INTO stream_state (id, state) ""VALUES (1, %s::jsonb) ""ON CONFLICT (id) DO UPDATE ""SET state = stream_state.state || EXCLUDED.state",(json.dumps(state, ensure_ascii=False),))
         con.commit()
     except Exception:
         con.rollback()
@@ -198,10 +188,7 @@ def parse_music_list(data):
     return files
 
 class MusicLibrary:
-    def __init__(
-        self, cache_dir, refresh=30, shuffle=False, cdn=CDN,
-        list_url=MUSIC_LIST_URL, state=None
-    ):
+    def __init__(self, cache_dir, refresh=30, shuffle=False, cdn=CDN,list_url=MUSIC_LIST_URL, state=None):
         self.cache_dir = cache_dir
         self.refresh = refresh
         self.shuffle = shuffle
@@ -221,9 +208,7 @@ class MusicLibrary:
         self.resume_track = current_track if isinstance(current_track, str) else ""
         self.list_loaded = False
         try:
-            self.resume_position = max(
-                0.0, float(state.get("track_position") or 0)
-            )
+            self.resume_position = max(0.0, float(state.get("track_position") or 0))
         except (TypeError, ValueError):
             self.resume_position = 0.0
         self.downloads = queue.Queue()
@@ -245,9 +230,7 @@ class MusicLibrary:
             return
         with self.cond:
             added = [name for name in files if name not in self.files]
-            new_tracks = [
-                name for name in files if name not in self.known_files
-            ]
+            new_tracks = [name for name in files if name not in self.known_files]
             self.files = files
             self.list_loaded = True
             self.known_files = set(files)
@@ -415,11 +398,7 @@ class TextToSpeech:
         if not text:
             return None
         try:
-            request = urllib.request.Request(
-                self.base_url + "/tts",
-                data=json.dumps({"text": text}).encode("utf-8"),
-                headers={"Content-Type": "application/json"},
-            )
+            request = urllib.request.Request(self.base_url + "/tts",data=json.dumps({"text": text}).encode("utf-8"),headers={"Content-Type": "application/json"})
             with urllib.request.urlopen(request, timeout=15) as response:
                 job = json.loads(response.read().decode("utf-8")).get("job_id")
             if not job:
