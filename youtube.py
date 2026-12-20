@@ -66,7 +66,6 @@ YOUTUBE_OAUTH = SERVICES.get("youtube_oauth", "https://oauth2.googleapis.com/tok
 STREAM_CHANNELS = CONFIG.get("channels") or [{"name": "youtube", "env": "YOUTUBE_STREAM_KEY"}]
 
 def channel_urls(numbers, override_key=""):
-    """Resolves the selected channel numbers into (name, rtmp url) pairs."""
     destinations = []
     for number in numbers:
         if not 1 <= number <= len(STREAM_CHANNELS):
@@ -712,7 +711,6 @@ class Donations:
             return None
 
     def mark_shown(self, item_id):
-        """Persist the cursor only once a letter has actually been shown."""
         with self.lock:
             if self.shown is not None and item_id <= self.shown:
                 return
@@ -840,7 +838,6 @@ class Broadcast:
         return state
 
 def encoder_args(live, record, destinations=None):
-    """Build conservative encoder settings for a stable, low-latency live feed."""
     if live:
         fps = max(1, int(STREAM.get("output_fps", STREAM.get("fps", 12))))
         bitrate = str(STREAM.get("bitrate", "2500k"))
