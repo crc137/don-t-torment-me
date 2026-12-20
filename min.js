@@ -369,9 +369,12 @@
         if (!result.id) throw new Error(result.message || 'checkout failed');
         payCheckout = result.id;
         status.textContent = '';
+        const savePay = () => { try { sessionStorage.setItem('payCheckout', JSON.stringify({id: result.id, name: form.querySelector('input[name="name"]').value, wish: form.querySelector('textarea[name="wish"]').value})); } catch {} };
+        savePay();
         payWidget = SumupCard.mount({
           id: 'sumup-card', checkoutId: result.id, amount: amount.toFixed(2), currency: 'EUR', locale: 'en-GB',
           onResponse(type) {
+            if (type === 'auth-screen') savePay();
             if (type !== 'success') {
               if (type === 'fail' || type === 'error') status.textContent = `Payment: ${type}`;
               return;
@@ -382,6 +385,7 @@
                 status.textContent = 'Payment is still processing, try again in a minute.';
                 return;
               }
+              try { sessionStorage.removeItem('payCheckout'); } catch {}
               paidCheckout = result.id;
               paidVoice = true;
               status.textContent = 'Paid.';
@@ -394,6 +398,18 @@
         box.hidden = true;
       }
     }
+
+    (async () => {
+      let saved = null;
+      try { saved = JSON.parse(sessionStorage.getItem('payCheckout') || 'null'); } catch {}
+      if (!saved || !saved.id || !/[?&]payment=1/.test(location.search)) return;
+      history.replaceState(null, '', location.pathname);
+      form.querySelector('input[name="name"]').value = saved.name || '';
+      form.querySelector('textarea[name="wish"]').value = saved.wish || '';
+      if (!(await waitForPaid(saved.id, 15))) return showToast('Payment is still processing, reload in a minute.', true);
+      try { sessionStorage.removeItem('payCheckout'); } catch {}
+      paidCheckout = saved.id; paidVoice = true; form.requestSubmit();
+    })();
 
     function closePayment() {
       if (payWidget) {
