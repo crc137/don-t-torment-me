@@ -72,11 +72,7 @@ def load_stream_state(directory):
     con = stream_db_connection()
     try:
         with con.cursor() as cur:
-            cur.execute(
-                "CREATE TABLE IF NOT EXISTS stream_state ("
-                "id SMALLINT PRIMARY KEY CHECK (id = 1), "
-                "state JSONB NOT NULL)"
-            )
+            cur.execute("CREATE TABLE IF NOT EXISTS stream_state (""id SMALLINT PRIMARY KEY CHECK (id = 1), ""state JSONB NOT NULL)")
             cur.execute("SELECT state FROM stream_state WHERE id = 1")
             row = cur.fetchone()
         con.commit()
@@ -103,13 +99,7 @@ def save_stream_state(state):
     con = stream_db_connection()
     try:
         with con.cursor() as cur:
-            cur.execute(
-                "INSERT INTO stream_state (id, state) "
-                "VALUES (1, %s::jsonb) "
-                "ON CONFLICT (id) DO UPDATE "
-                "SET state = stream_state.state || EXCLUDED.state",
-                (json.dumps(state, ensure_ascii=False),),
-            )
+            cur.execute("INSERT INTO stream_state (id, state) ""VALUES (1, %s::jsonb) ""ON CONFLICT (id) DO UPDATE ""SET state = stream_state.state || EXCLUDED.state",(json.dumps(state, ensure_ascii=False),))
         con.commit()
     except Exception:
         con.rollback()
@@ -895,10 +885,7 @@ class Broadcast:
             if not (state.get("broadcast") and state.get("stream")):
                 raise RuntimeError("Saved YouTube broadcast state is incomplete; refusing to create another.")
             try:
-                existing = self.api(
-                    "GET",
-                    f"/liveBroadcasts?part=id,snippet,status,contentDetails&id={state['broadcast']}",
-                )
+                existing = self.api("GET",f"/liveBroadcasts?part=id,snippet,status,contentDetails&id={state['broadcast']}")
                 items = (existing or {}).get("items") or []
                 if not items:
                     raise RuntimeError("Saved YouTube broadcast was not found; refusing to create another.")
@@ -907,10 +894,7 @@ class Broadcast:
                 if lifecycle in ("created", "ready", "testing", "live"):
                     bound = (broadcast.get("contentDetails") or {}).get("boundStreamId")
                     if bound != state["stream"]:
-                        self.api(
-                            "POST",
-                            f"/liveBroadcasts/bind?part=id,contentDetails&id={state['broadcast']}&streamId={state['stream']}",
-                        )
+                        self.api("POST",f"/liveBroadcasts/bind?part=id,contentDetails&id={state['broadcast']}&streamId={state['stream']}")
                     if lifecycle in ("created", "ready"):
                         self.api("POST", f"/liveBroadcasts/transition?part=status&broadcastStatus=testing&id={state['broadcast']}")
                         self.api("POST", f"/liveBroadcasts/transition?part=status&broadcastStatus=live&id={state['broadcast']}")
@@ -1132,12 +1116,7 @@ def main():
         threading.Thread(target=fake_alert, daemon=True).start()
 
     silence = bytes(SAMPLE_RATE * CHANNELS * 2 // 4)
-    playback_state = {
-        "current_track": stream_state.get("current_track", ""),
-        "track_position": library.resume_position,
-        "queue": library.pending_queue(),
-        "files": library.known_tracks(),
-    }
+    playback_state = {"current_track": stream_state.get("current_track", ""),"track_position": library.resume_position,"queue": library.pending_queue(),"files": library.known_tracks()}
     playback_lock = threading.Lock()
     checkpoint_lock = threading.Lock()
     checkpoint_stop = threading.Event()
