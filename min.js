@@ -393,9 +393,8 @@
             });
           },
         });
-      } catch {
-        status.textContent = 'Payment is unavailable right now.';
-        box.hidden = true;
+      } catch (error) {
+        status.textContent = (error && error.message) || 'Payment is unavailable right now.';
       }
     }
 
