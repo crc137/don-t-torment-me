@@ -388,8 +388,11 @@ class Handler(SimpleHTTPRequestHandler):
                     if broadcast.returncode != 0:
                         with open(STREAM_LOG, "a", encoding="utf-8") as log_file:
                             log_file.write("broadcast-start failed:\n" + (broadcast.stdout + broadcast.stderr).strip() + "\n")
-                except (OSError, subprocess.SubprocessError):
-                    pass
+                        self.send_json(502, {"ok": False, "message": "YouTube broadcast could not be resumed. Stream was not started."})
+                        return
+                except (OSError, subprocess.SubprocessError) as exc:
+                    self.send_json(502, {"ok": False, "message": f"YouTube broadcast could not be checked: {exc}"})
+                    return
                 with open(STREAM_LOG, "ab") as log_file:
                     process = subprocess.Popen([sys.executable, script, "--live"], cwd=ROOT, stdout=log_file, stderr=subprocess.STDOUT, start_new_session=True)
                 with open(STREAM_PID, "w", encoding="utf-8") as handle:
