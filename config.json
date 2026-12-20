@@ -49,7 +49,7 @@
   ],
   "services": {
     "site_url": "http://localhost:3000",
-    "stream_url": "https://www.youtube.com/watch?v=GYcBnGi67CQ",
+    "stream_url": "https://www.youtube.com/watch?v=knvcdmlcF5A",
     "ip_info": "https://ipv4-check-perf.radar.cloudflare.com/",
     "weather": "https://api.open-meteo.com/v1/forecast",
     "rtmp": "rtmp://a.rtmp.youtube.com/live2/",
