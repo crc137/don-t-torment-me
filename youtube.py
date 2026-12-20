@@ -912,7 +912,8 @@ class Broadcast:
                     elif lifecycle == "testing":
                         self.api("POST", f"/liveBroadcasts/transition?part=status&broadcastStatus=live&id={state['broadcast']}")
                     return state
-                raise RuntimeError(f"Saved YouTube broadcast cannot be resumed (status: {lifecycle or 'unknown'}).")
+                if lifecycle not in ("complete", "revoked"): raise RuntimeError(f"Saved YouTube broadcast cannot be resumed (status: {lifecycle or 'unknown'}).")
+                log(f"saved broadcast is {lifecycle}, creating a new one")
             except (urllib.error.URLError, OSError, ValueError, KeyError) as exc:
                 raise RuntimeError(f"Could not verify saved YouTube broadcast; refusing to create another: {exc}") from exc
 
