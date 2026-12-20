@@ -384,8 +384,8 @@ class Handler(SimpleHTTPRequestHandler):
                     return
                 os.makedirs(os.path.dirname(STREAM_LOG), exist_ok=True)
                 try:
-                    broadcast = subprocess.run([sys.executable, script, "--broadcast-start"], cwd=ROOT, capture_output=True, timeout=120, text=True)
-                    if broadcast.returncode != 0:
+                    broadcast = subprocess.run([sys.executable, script, "--broadcast-start"], cwd=ROOT, capture_output=True, timeout=120, text=True) if all(os.environ.get(k) for k in ("YOUTUBE_CLIENT_ID", "YOUTUBE_CLIENT_SECRET", "YOUTUBE_REFRESH_TOKEN")) else None
+                    if broadcast and broadcast.returncode != 0:
                         with open(STREAM_LOG, "a", encoding="utf-8") as log_file:
                             log_file.write("broadcast-start failed:\n" + (broadcast.stdout + broadcast.stderr).strip() + "\n")
                         detail = (broadcast.stdout + broadcast.stderr).strip()[-500:]
