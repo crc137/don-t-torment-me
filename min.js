@@ -177,7 +177,7 @@
       paperVideo.classList.add('fade-out');
       paper.hidden = false;
       form.querySelector('input[name="name"]').focus();
-      setTimeout(() => paperVideo.pause(), 700);
+      setTimeout(() => { paperVideo.pause(); paperVideo.hidden = true; }, 700);
     }
 
     function closeLetter() {
