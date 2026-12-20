@@ -36,7 +36,7 @@ startButton.addEventListener('click', async () => {
   }
   checkoutId = result.id;
   statusLine.textContent = 'Enter your card details.';
-  SumupCard.mount({id: 'sumup-card',checkoutId,onResponse(type, body) {
+  SumUpCard.mount({id: 'sumup-card',checkoutId,onResponse(type, body) {
       const status = body && typeof body === 'object' && 'status' in body ? String(body.status ?? '') : '';
       if (type === 'success') verify(status);
       else statusLine.textContent = `Widget: ${type}${status ? ` (${status})` : ''}`;
