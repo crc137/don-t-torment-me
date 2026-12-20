@@ -72,7 +72,11 @@ def load_stream_state(directory):
     con = stream_db_connection()
     try:
         with con.cursor() as cur:
-            cur.execute("CREATE TABLE IF NOT EXISTS stream_state (id SMALLINT PRIMARY KEY CHECK (id = 1), state JSONB NOT NULL)")
+            cur.execute(
+                "CREATE TABLE IF NOT EXISTS stream_state ("
+                "id SMALLINT PRIMARY KEY CHECK (id = 1), "
+                "state JSONB NOT NULL)"
+            )
             cur.execute("SELECT state FROM stream_state WHERE id = 1")
             row = cur.fetchone()
         con.commit()
@@ -99,7 +103,13 @@ def save_stream_state(state):
     con = stream_db_connection()
     try:
         with con.cursor() as cur:
-            cur.execute("INSERT INTO stream_state (id, state) VALUES (1, %s::jsonb) ON CONFLICT (id) DO UPDATE SET state = stream_state.state || EXCLUDED.state", (json.dumps(state, ensure_ascii=False),))
+            cur.execute(
+                "INSERT INTO stream_state (id, state) "
+                "VALUES (1, %s::jsonb) "
+                "ON CONFLICT (id) DO UPDATE "
+                "SET state = stream_state.state || EXCLUDED.state",
+                (json.dumps(state, ensure_ascii=False),),
+            )
         con.commit()
     except Exception:
         con.rollback()
@@ -194,7 +204,9 @@ class MusicLibrary:
         self.files = []
         state = state or {}
         saved_queue = state.get("queue")
-        self.queue = list(saved_queue) if isinstance(saved_queue, list) else []
+        self.queue = [name for name in saved_queue if isinstance(name, str)] if isinstance(saved_queue, list) else []
+        saved_files = state.get("files")
+        self.known_files = set(saved_files) if isinstance(saved_files, list) else set()
         self.resume_track = state.get("current_track") if isinstance(state.get("current_track"), str) else ""
         try:
             self.resume_position = max(0.0, float(state.get("track_position") or 0))
@@ -219,7 +231,9 @@ class MusicLibrary:
             return
         with self.cond:
             added = [name for name in files if name not in self.files]
+            new_tracks = [name for name in files if name not in self.known_files]
             self.files = files
+            self.known_files = set(files)
             self.queue = [name for name in self.queue if name in files and name != self.resume_track]
             if self.resume_track and self.resume_track not in files:
                 self.resume_track = ""
@@ -228,6 +242,7 @@ class MusicLibrary:
                 if name not in self.queued:
                     self.queued.add(name)
                     self.downloads.put(name)
+            for name in new_tracks:
                 if name != self.resume_track and name not in self.queue:
                     self.queue.append(name)
             self.cond.notify_all()
@@ -295,6 +310,10 @@ class MusicLibrary:
     def pending_queue(self):
         with self.cond:
             return list(self.queue)
+
+    def known_tracks(self):
+        with self.cond:
+            return list(self.known_files)
 
 class AudioMix:
     def __init__(self, chime_path, duck=.3, ramp=9600):
@@ -872,7 +891,9 @@ class Broadcast:
 
     def start(self, title):
         state = self.load_state()
-        if state.get("broadcast") and state.get("stream"):
+        if state.get("broadcast") or state.get("stream"):
+            if not (state.get("broadcast") and state.get("stream")):
+                raise RuntimeError("Saved YouTube broadcast state is incomplete; refusing to create another.")
             try:
                 existing = self.api(
                     "GET",
@@ -882,20 +903,20 @@ class Broadcast:
                 if not items:
                     raise RuntimeError("Saved YouTube broadcast was not found; refusing to create another.")
                 broadcast = items[0]
-                    lifecycle = (broadcast.get("status") or {}).get("lifeCycleStatus", "")
-                    if lifecycle in ("created", "ready", "testing", "live"):
-                        bound = (broadcast.get("contentDetails") or {}).get("boundStreamId")
-                        if bound != state["stream"]:
-                            self.api(
-                                "POST",
-                                f"/liveBroadcasts/bind?part=id,contentDetails&id={state['broadcast']}&streamId={state['stream']}",
-                            )
-                        if lifecycle in ("created", "ready"):
-                            self.api("POST", f"/liveBroadcasts/transition?part=status&broadcastStatus=testing&id={state['broadcast']}")
-                            self.api("POST", f"/liveBroadcasts/transition?part=status&broadcastStatus=live&id={state['broadcast']}")
-                        elif lifecycle == "testing":
-                            self.api("POST", f"/liveBroadcasts/transition?part=status&broadcastStatus=live&id={state['broadcast']}")
-                        return state
+                lifecycle = (broadcast.get("status") or {}).get("lifeCycleStatus", "")
+                if lifecycle in ("created", "ready", "testing", "live"):
+                    bound = (broadcast.get("contentDetails") or {}).get("boundStreamId")
+                    if bound != state["stream"]:
+                        self.api(
+                            "POST",
+                            f"/liveBroadcasts/bind?part=id,contentDetails&id={state['broadcast']}&streamId={state['stream']}",
+                        )
+                    if lifecycle in ("created", "ready"):
+                        self.api("POST", f"/liveBroadcasts/transition?part=status&broadcastStatus=testing&id={state['broadcast']}")
+                        self.api("POST", f"/liveBroadcasts/transition?part=status&broadcastStatus=live&id={state['broadcast']}")
+                    elif lifecycle == "testing":
+                        self.api("POST", f"/liveBroadcasts/transition?part=status&broadcastStatus=live&id={state['broadcast']}")
+                    return state
                 raise RuntimeError(f"Saved YouTube broadcast cannot be resumed (status: {lifecycle or 'unknown'}).")
             except (urllib.error.URLError, OSError, ValueError, KeyError) as exc:
                 raise RuntimeError(f"Could not verify saved YouTube broadcast; refusing to create another: {exc}") from exc
@@ -1111,7 +1132,12 @@ def main():
         threading.Thread(target=fake_alert, daemon=True).start()
 
     silence = bytes(SAMPLE_RATE * CHANNELS * 2 // 4)
-    playback_state = {"current_track": stream_state.get("current_track", ""), "track_position": max(0.0, float(stream_state.get("track_position") or 0)), "queue": library.pending_queue()}
+    playback_state = {
+        "current_track": stream_state.get("current_track", ""),
+        "track_position": library.resume_position,
+        "queue": library.pending_queue(),
+        "files": library.known_tracks(),
+    }
     playback_lock = threading.Lock()
     checkpoint_lock = threading.Lock()
     checkpoint_stop = threading.Event()
@@ -1121,6 +1147,7 @@ def main():
             with playback_lock:
                 state = dict(playback_state)
             state["queue"] = library.pending_queue()
+            state["files"] = library.known_tracks()
             save_stream_state(state)
 
     def checkpoint_playback():
