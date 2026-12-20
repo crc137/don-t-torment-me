@@ -550,7 +550,7 @@ class Handler(SimpleHTTPRequestHandler):
         scheme = self.headers.get("X-Forwarded-Proto", "http")
         host = self.headers.get("Host") or "localhost"
         try:
-            checkout = sumup_request("POST", "/checkouts", {"amount": amount,"checkout_reference": f"WISH-{secrets.token_hex(8)}","currency": "EUR","merchant_code": merchant,"description": str(data.get("description") or "Santa letter")[:120],"hosted_checkout": {"enabled": True},"return_url": f"{scheme}://{host}/?payment=1"})
+            checkout = sumup_request("POST", "/checkouts", {"amount": amount,"checkout_reference": f"WISH-{secrets.token_hex(8)}","currency": "EUR","merchant_code": merchant,"description": str(data.get("description") or "Santa letter")[:120],"redirect_url": f"{scheme}://{host}/?payment=1"})
         except (urllib.error.URLError, OSError, ValueError):
             self.send_json(502, {"ok": False, "message": "Payment provider is unavailable."})
             return
@@ -652,6 +652,11 @@ class Handler(SimpleHTTPRequestHandler):
         entry = {"received_at": datetime.now(timezone.utc).isoformat(),"name": name.strip(),"wish": wish.strip(),"fingerprint": fingerprint,"ip": letter_ip}
         try:
             with db_connection() as con, con.cursor() as cur:
+                if paid:
+                    cur.execute("SELECT 1 FROM wishes WHERE checkout_ref = %s", (checkout_id,))
+                    if cur.fetchone():
+                        self.send_json(409, {"ok": False, "message": "This payment was already used."})
+                        return
                 if not paid:
                     cur.execute("SELECT 1 FROM wishes WHERE fingerprint = %s", (fingerprint,))
                     if cur.fetchone():
